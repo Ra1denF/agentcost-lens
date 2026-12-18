@@ -450,7 +450,7 @@ class EnrichmentTests(unittest.TestCase):
         self.assertEqual(snapshot["totals"]["requests"], 11)
         self.assertEqual(
             set(snapshot),
-            {"schema", "currency", "period", "totals", "tools", "rule_findings", "tokenizer", "privacy"},
+            {"schema", "currency", "totals", "tools", "rule_findings", "tokenizer", "privacy"},
         )
         for forbidden in ("WORKSPACE", "sess-", "call-", "PRIVATE", "request_id", "https://example.com"):
             self.assertNotIn(forbidden, serialized)

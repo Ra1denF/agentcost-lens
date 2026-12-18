@@ -1,6 +1,630 @@
 # AgentCost Lens
 
-本地优先、轻量的 Agent Token 成本与上下文浪费分析工具。
+**本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> 当前正在实现中。完整安装、CLI、代理、导入、Dashboard、隐私边界和验收说明将在后续里程碑补齐。
+> v0.1.0 MVP · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
+AgentCost Lens 回答三个具体问题：
+
+1. Token 和估算费用花在了哪些 **会话 / 任务 / 模型 / 工具** 上？
+2. 请求中注入了多少 **工具 Schema**，其中有多少注入后从未被调用？
+3. 重试、循环、缓存和本地推理各占多少，**插件自身**又增加了多少开销？
+
+所有 Token、费用、占比和节省项都由确定性代码计算（供应商 usage、本地 tokenizer、运行时 hook 与纯规则聚合）。**统计不依赖生成模型自报，也不会让模型在回答里附带 Token 数字。** 可选本地小模型只生成不与统计混用的建议摘要，默认关闭。
+
+![AgentCost Lens 本地 Dashboard](docs/dashboard.png)
+
+更多画面见 [规则发现与上下文构成](docs/dashboard-findings.png)。截图使用内置合成示例数据。
+
+---
+
+## 当前交付与验收对照
+
+| 验收项 | 实现与证据 |
+|---|---|
+| 采集或导入至少一次完整会话并生成 CLI 报告 | 内置 11 条请求的合成会话；`agentcost demo` 一条命令跑通“导入 → 归因 → CLI 报告”；`tests/test_cli.py` 端到端覆盖 |
+| 按 session / task / tool / model 展示 Token 与费用 | CLI、Markdown、JSON、CSV（`--dataset sessions/tasks/models/tools/requests`）与 Dashboard 五个视图；`tests/test_reports.py` 验证聚合可相加 |
+| 指出至少一个可节省项 | 规则发现首项：“未使用工具 Schema 占输入 Token 的 X%：可减少 N Token 的重复注入”，并给出按基础输入单价的上限估算 |
+| 插件自身额外 API Token 为 0 | 代理、hooks 与导入器只做旁路解析；不向上游注入提示、工具或统计要求，代理请求体逐字节透传；`tests/test_proxy.py`、`tests/test_collector.py` 断言额外 API Token 为 0 |
+| 默认不保存 prompt 全文 | 仅写元数据、长度、Token、HMAC 指纹与哈希；测试直接检查 SQLite 主文件与 WAL 不包含 prompt / response / 工具参数 / 密钥 |
+| 本地小模型增强可关闭且不阻塞主流程 | 默认 `enabled=false`；手动 `enrich` 才显式调用；自动模式仅在会话结束后由独立后台线程 + 有界队列执行；`tests/test_enrich.py` 用延迟 0.35s 的假模型验证 `on_session_end` 不等待 |
+| 自监控指标与降级策略 | `plugin_overhead_tokens`、`plugin_overhead_latency_ms`、`plugin_overhead_gpu_seconds`、`plugin_storage_mb`；存储 / 延迟 / 本地推理秒数 / 每日调用数 / 每日 Token 超限后自动降级为纯规则模式 |
+| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、86 个自动化测试 |
+
+技术栈说明：原建议中的 Typer/Rich、FastAPI 并非硬性要求。为了让 MVP 真正轻量、可完全离线运行，本项目只用 Python 标准库实现了 CLI（`argparse`）、本地 Web Dashboard（`http.server` + 内嵌 HTML/CSS/JS）和本地模型 HTTP 客户端；SQLite 也是标准库自带。保持模块边界清晰，后续可直接在 TypeScript/IDE 插件中复用 HTTP API 与报告 JSON。
+
+---
+
+## 快速开始
+
+### 方式 A：零安装源码模式（本仓库已按此方式验证）
+
+只需要 Python 3.11+，没有网络也能运行：
+
+```powershell
+cd agentcost-lens
+$env:PYTHONPATH = "src"
+python -m agentcost_lens demo --out-dir .agentcost-out
+```
+
+`python` 不可用时，把 `python` 换成 `py -3.11`。运行测试：
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m unittest discover -s tests -v
+```
+
+在 bash / macOS / Linux 下对应：
+
+```bash
+cd agentcost-lens
+PYTHONPATH=src python3 -m agentcost_lens demo --out-dir .agentcost-out
+PYTHONPATH=src python3 -m unittest discover -s tests -q
+```
+
+后续命令示例使用安装后的 `agentcost`；未安装时把 `agentcost` 替换为 `python -m agentcost_lens`（并设置 `PYTHONPATH=src`）即可。
+
+### 方式 B：标准安装
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
+agentcost demo --out-dir .agentcost-out
+```
+
+运行时零第三方依赖，可选开发/分词依赖在 `pyproject.toml` 的 extras 中：
+
+```powershell
+python -m pip install -e ".[dev,tiktoken]"
+```
+
+> 本工作环境无法连接 PyPI，且虚拟环境缺少 `wheel`，因此未执行在线 `pip install -e .`；所有验收均在 `PYTHONPATH=src` 源码模式下通过。`pyproject.toml` 使用标准 setuptools 构建与 `agentcost` / `agentcost-lens` 两个入口。
+
+### 示例输出（合成数据）
+
+`demo` 导入 11 条请求并打印 CLI 报告，同时可写出 `report.md`、`report.json`、`requests.csv`、`tools.csv`。内置示例价格仅为演示，不是实时报价或账单依据。
+
+在合成示例中，首屏应看到：
+
+- 估算费用约 **$0.0325**；11 个请求全部已定价；其中 2 个请求因缺少 usage 被明确标记为本地估算值。
+- 缓存读取占全部 Token 约 **51.5%**，输入缓存命中率约 **54.9%**。
+- 工具 Schema 占输入 Token 约 **27.6%**；**未使用 Schema 占输入 Token 约 19.1%**（7,401 Token，占已注入 Schema 的 69.3%），按基础输入单价上限估算可节省约 **$0.006228**。
+- 重试 / 循环命中 2 个请求，涉及已定价费用约 **$0.0117**（占已定价估算费用 36.1%）；这是一个上限提示，不等于全部可节省金额。
+- 本地 Ollama 推理算力合计 **10.20 s**（通过 `prompt_eval_duration + eval_duration` 或 `total_duration` 读取）。
+- 插件额外 API Token **0**，本地增强 Token 0，阻塞延迟为微秒级，SQLite 存储约 0.10 MB。
+
+Dashboard 中还有可切换的“按会话 / 按任务 / 按模型 / 按工具 / 请求明细”视图和筛选器。
+
+---
+
+## 采集方式
+
+### 1. OpenAI 兼容旁路代理
+
+```powershell
+agentcost proxy --db .agentcost-out/live.sqlite3 --prices examples/prices.toml `
+  --upstream https://api.openai.com --provider openai --host 127.0.0.1 --port 8787
+```
+
+把客户端的 `base_url` 改成 `http://127.0.0.1:8787/v1`。例如使用 OpenAI Python SDK 时：
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8787/v1",
+    api_key=os.environ["OPENAI_API_KEY"],
+    default_headers={
+        "X-AgentCost-Session-Id": "sess-2026-0412-auth",
+        "X-AgentCost-Task-Id": "refactor-auth",
+    },
+)
+```
+
+本地引擎同样可用 OpenAI 兼容端点：
+
+```powershell
+# Ollama 的 OpenAI 兼容层（需要 Ollama 自身支持 /v1/chat/completions）
+agentcost proxy --db .agentcost-out/local.sqlite3 --prices examples/prices.toml `
+  --upstream http://127.0.0.1:11434 --provider ollama
+
+# vLLM（OpenAI 兼容服务），按实际端口调整
+agentcost proxy --db .agentcost-out/vllm.sqlite3 --prices examples/prices.toml `
+  --upstream http://127.0.0.1:8000 --provider vllm
+```
+
+**代理行为与边界**
+
+- 只在 POST 路径以 `/chat/completions`、`/completions` 或 `/responses` 结尾时捕获；其他端点（如 `/v1/models`、`/v1/embeddings`）直接透明转发，不记录 LLM 请求。
+- 发往上游的请求体与客户端请求体**逐字节一致**；不会添加 `stream_options`、提示词、工具或任何字段。若流式响应没有 usage 分片，代理会用本地 tokenizer 估算输出并标记 `is_estimated=true`、`usage_source=tokenizer:...`；不会偷偷改写请求以索取 usage。
+- 流式 SSE 响应边转发边解析，不等待完整生成；测试验证首块在 0.45s 内到达，而上游完整流约 0.9s。
+- 识别 Chat Completions（`prompt_tokens` / `completion_tokens` / `prompt_tokens_details`）、Responses API（`input_tokens` / `output_tokens` / details）、Anthropic 风格 usage 导入、vLLM 常见扩展缓存字段、Ollama 原生 `prompt_eval_count` / `eval_count` 与时序字段；流式代理还会聚合 `delta.tool_calls` 以匹配 schema。
+- 会话与任务来源优先级：`X-AgentCost-Session-Id` / `X-AgentCost-Task-Id` → `X-Session-Id`（仅会话）→ body 的 `metadata.session_id` / `metadata.task_id` → `user` 字段（仅会话）→ `unassigned`。建议总是显式传两个 `X-AgentCost-*` 请求头。
+- `X-AgentCost-*` 与 `X-Session-Id` 只供本代理使用，**不会转发给上游**；`Authorization` 正常转发给上游，但从不写入数据库或日志。代理默认没有访问日志。
+- 响应头会附带 `X-AgentCost-Request-Id` 供关联；上游响应体（SSE 为逐块内容）原样转发，仅重新分帧并移除逐跳头。
+- 上游连接失败 / 超时返回 `502` / `504`（JSON 错误码 `upstream_connection_error` / `upstream_timeout`），并记录无 usage 的错误请求供重试归因；上游 4xx/5xx 原样透传并记录 `http_<status>`。失败请求不会凭空估算可计费 Token。
+- 捕获上限：请求体默认 16 MiB（超出返回 413）；非流式响应捕获上限默认 16 MiB；超大或压缩响应直接流式透传、跳过解析，并对该请求记录无 usage 的保守估算条目。可通过顶层 `max_request_bytes`、`max_response_capture_bytes`、`max_stream_output_chars` 配置。
+- 仅代理 HTTP JSON / SSE，不代理 WebSocket。`/v1/embeddings` 等未捕获端点不在 MVP 统计范围内。
+
+### 2. 运行时 hooks / middleware
+
+适用于自己的 Agent 循环或 Python 应用；hooks 默认非阻塞，SQLite 写入在独立后台线程完成。
+
+```python
+from agentcost_lens.collector import Collector
+from agentcost_lens.config import load_config
+from agentcost_lens.models import LLMRequest, LLMResponse
+from agentcost_lens.pricing import PriceTable
+
+config = load_config(db_path=".agentcost-out/hooks.sqlite3")
+collector = Collector(
+    config,
+    price_table=PriceTable.from_toml("examples/prices.toml"),
+)
+
+try:
+    request_id = collector.on_llm_request(LLMRequest(
+        session_id="sess-hooks",
+        task_id="fix-bug",
+        model="gpt-4o",
+        provider="openai",
+        messages=[
+            {"role": "system", "content": "You are a careful engineer."},
+            {"role": "user", "content": "Fix the failing test."},
+        ],
+        tools=[
+            {"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "deploy", "parameters": {"type": "object"}}},
+        ],
+    ))
+    if request_id is not None:
+        # usage 传供应商返回的原始 usage 结构；不要自己手写统计数字。
+        collector.on_llm_response(LLMResponse(
+            request_id=request_id,
+            usage={"prompt_tokens": 1200, "completion_tokens": 80,
+                   "prompt_tokens_details": {"cached_tokens": 900}},
+            output_text="I will inspect the file.",        # 仅当 usage 缺失时用于估算，随即丢弃
+            tool_calls=[{"id": "call-1", "type": "function",
+                         "function": {"name": "read_file", "arguments": "{\"path\":\"a.py\"}"}}],
+        ))
+        collector.on_tool_call(request_id, "call-1", "read_file", arguments={"path": "a.py"})
+        collector.on_tool_result(request_id, "call-1", success=True, latency_ms=12.3,
+                                 result={"content": "..."})
+    collector.on_session_end("sess-hooks")
+    collector.flush(timeout=5)       # 进程退出 / 测试前等待队列落盘
+finally:
+    collector.close(timeout=5)
+```
+
+也可以向 hook 传字典：请求字典接受 `session_id`、`task_id`、`model`、`provider`、`messages`、`tools`、`memory`、`retrieved`、`context` 等；响应字典接受 `request_id`、`usage`、`output_text`、`reasoning_text`、`tool_calls`、`latency_ms`、`local_compute_seconds`、`status`、`error_class` 等。`on_llm_request` 返回生成的 request id（失败返回 `None`），其余 hooks 返回是否成功入队。
+
+| Hook | 作用 |
+|---|---|
+| `on_llm_request(request)` | 分析并暂存上下文构成与工具 schema token；不写库、不记录原文 |
+| `on_llm_response(response)` | 归一化 usage / 缺失时估算；生成纯元数据记录异步入队 |
+| `on_tool_call(request_id, call_id, tool_name, *, arguments=None, args_hash=None)` | 标记工具实际被调用；参数只做带本机密钥的 HMAC，用于循环检测 |
+| `on_tool_result(request_id, call_id, *, success=None, status=None, error_class=None, latency_ms=None, result=None, result_tokens=None)` | 记录工具结果状态与耗时；`result` 只用于临时计数，不存储 |
+| `on_session_end(session_id, *, status="completed", timestamp=None, task_id=None)` | 关闭会话；未收到响应的 pending 请求记为 `incomplete`，Token 为 0、不虚构费用 |
+
+**异步与丢弃语义**：队列有界（默认 4096），pending 有界（默认 2048，超出淘汰最旧并计数）；入队使用 `put_nowait`，队列满时丢弃事件、累加 `dropped_events`，并可在报告自监控和规则发现中看到，**绝不阻塞主 LLM 请求**。进程被强杀时队列内事件可能丢失；正常退出请调用 `flush()` 或 `close()`。`on_tool_call` 支持先于 `on_llm_response` 到达，晚到事件会重新计算请求的工具 schema 使用情况。
+
+### 3. 本地 JSONL / SQLite 日志导入
+
+```powershell
+agentcost import-log examples/session.jsonl --db .agentcost-out/imported.sqlite3 --prices examples/prices.toml
+agentcost import-sqlite examples/app_logs.sqlite3 --table logs --column payload `
+  --db .agentcost-out/sqlite-imported.sqlite3 --prices examples/prices.toml
+agentcost report --db .agentcost-out/sqlite-imported.sqlite3 --prices examples/prices.toml
+```
+
+`import-sqlite --lens` 可复制另一个 AgentCost Lens 数据库的全部请求与工具调用元数据：
+
+```powershell
+agentcost import-sqlite .agentcost-out/demo.sqlite3 --lens --db .agentcost-out/copy.sqlite3
+```
+
+**JSONL 识别形状**
+
+1. **交换信封（推荐）**：`{"request": {...}, "response": {...}}`，行级或请求 `metadata` 中带 `session_id` / `task_id` / `timestamp` / `latency_ms` / `provider` / `status`。`request` 支持 OpenAI Chat、Responses API（`instructions` + `input`）、Ollama 原生；`response` 支持 OpenAI Chat/Responses、Ollama 原生 `message` + `prompt_eval_count`/`eval_count`/时长字段、Anthropic `type=message`。
+2. **扁平日志**：`{"session_id": ..., "model": ..., "messages": [...], "tools": [...], "response": "文本", "usage": {...}}`；没有 usage 时用 tokenizer 估算。
+3. **规范化记录**：`input_tokens` / `output_tokens` / `cache_*` / `tool_schema_tokens` / `tools` / `tool_calls` / `estimated_cost` 等字段；Lens 报告导出的 JSON 是报告，不是单条记录，不能直接当 JSONL 导入。
+
+没有 `request_id` 的行会基于“来源文件名 + 行号 + 行内容”生成确定性的 `imp_...` ID，因此**同一文件重复导入是幂等的**；非法 JSON、负数 Token、未知形状会跳过并计数，错误摘要最多保留 20 条且不回显正文。原始行仅在内存中解析，落库前已转换成元数据记录。
+
+示例：
+
+```json
+{"session_id":"demo-openai","task_id":"coding","timestamp":"2026-04-12T01:00:00Z","latency_ms":4120,
+ "request":{"model":"gpt-4o","messages":[{"role":"system","content":"Be concise."},{"role":"user","content":"Fix the bug."}],
+            "tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}]},
+ "response":{"choices":[{"message":{"role":"assistant","content":"I will inspect it.","tool_calls":[]},"finish_reason":"stop"}],
+             "usage":{"prompt_tokens":1000,"completion_tokens":80,"prompt_tokens_details":{"cached_tokens":700}}}}
+```
+
+Ollama 原生响应示例（同一信封的 `response`）：
+
+```json
+{"message":{"role":"assistant","content":"..."},"done":true,"prompt_eval_count":90,"eval_count":12,
+ "total_duration":9000000000,"prompt_eval_duration":1500000000,"eval_duration":500000000}
+```
+
+对 Ollama 原生 `prompt_eval_count` / `eval_count` 按实测 usage 处理；本地算力秒数优先 `prompt_eval_duration + eval_duration`，否则 `total_duration`（纳秒换算为秒）。OpenAI 兼容 usage 中的 `cache_read_tokens` 等扩展字段在自动模式下也会识别。
+
+`import-sqlite` 的通用日志表既可以直接把整行当作交换对象（`request` / `response` 可为 JSON 文本），也可用 `--column payload` 指定 JSON 列并合并其它列作为行级元数据。表名与列名先通过 SQLite schema 校验。示例文件 `examples/app_logs.sqlite3` 的 `logs.payload` 就包含完整会话，并且重新导入后重试/循环归因与 JSONL 一致。
+
+---
+
+## CLI 参考
+
+所有命令的 `--config FILE`、`--db FILE`、`--prices FILE` 可覆盖配置文件或环境变量（`demo` 使用内置示例价格，不接受 `--prices`）。帮助：`agentcost <command> --help`。
+
+| 命令 | 说明 |
+|---|---|
+| `agentcost init` | 初始化本地 SQLite（建表、生成仅本机的 HMAC 指纹密钥） |
+| `agentcost demo [--out-dir DIR]` | 导入内置合成会话并打印报告；可选写出 Markdown / JSON / CSV |
+| `agentcost import-log PATH [--session S] [--task T] [--provider P]` | 导入 JSONL 日志 |
+| `agentcost import-sqlite PATH --table T [--column C] [--limit N]` / `--lens` | 导入通用 SQLite 日志表或复制 Lens 数据库 |
+| `agentcost report [--session S] [--task T] [--model M] [--format terminal\|markdown\|json] [--output FILE] [--no-color] [--max-detail-rows N]` | 生成并打印 / 写出报告 |
+| `agentcost export --format json\|csv\|markdown --output FILE [--dataset requests\|sessions\|tasks\|models\|tools] [filters]` | 导出报告；CSV 一次导出一个整洁数据集，JSON/Markdown 包含全部视图 |
+| `agentcost proxy --upstream URL [--provider P] [--host H] [--port N]` | 启动 OpenAI 兼容旁路代理；默认 `127.0.0.1:8787` |
+| `agentcost dashboard [--host H] [--port N]` | 启动本地 Web Dashboard；默认 `127.0.0.1:8788` |
+| `agentcost dashboard-data [filters] [--output FILE]` | 不启动服务器，只输出 Dashboard 使用的完整报告 JSON |
+| `agentcost status` | 数据库位置、请求/会话数、降级状态、最新自监控 |
+| `agentcost metrics [--json] [--history N]` | 查看累计插件开销与最近 N 条快照 |
+| `agentcost reset-degrade` | 显式清除自动降级状态（不清数据、不改配置）；若仍达上限会再次降级 |
+| `agentcost enrich --session S [--provider ollama\|llamacpp] [--model M] [--endpoint URL] [--allow-remote-endpoint]` | 手动触发一次受护栏约束的本地小模型建议摘要 |
+
+**退出码**：`0` 成功；`2` 配置 / 输入错误（例如价格文件缺失、路径不存在）；`1` 本地小模型运行错误；`130` 中断。`report` / `export` 在空库时仍输出合法的空报告。
+
+报告与 CSV 中的金额始终是估算；未匹配价格表的模型费用为 `null`（显示为“—” / “未定价”），不会当作 $0。一个价格表只使用一种 `currency`，本版本不做汇率转换。CSV 的 `--dataset tools` / `sessions` 等用于电子表格分析，完整叙述与全部数据在 JSON / Markdown 中。
+
+---
+
+## 本地 Web Dashboard
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m agentcost_lens dashboard --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml --port 8788
+```
+
+打开 `http://127.0.0.1:8788`。默认只绑定 loopback，服务器只读 SQLite；页面与 API 同源，无 CDN、无外部字体/脚本、无遥测。显式 `--host 0.0.0.0` 时 CLI 会警告它不是 loopback。
+
+Dashboard 提供：
+
+- 首屏指标卡：估算费用、缓存读取占比、缓存命中率、工具 Schema 占比、上下文浪费率、重试/循环成本、请求/延迟与插件自身开销；
+- 规则发现与可节省项、上下文构成堆叠条与覆盖率、自监控与降级状态；
+- 按会话 / 任务 / 模型 / 工具 / 请求明细切换表，支持按会话、任务、模型组合筛选与重置；
+- “下载当前报告 JSON”按钮（浏览器本地 `Blob`，不发出网络请求）；
+- 响应式布局、键盘可聚焦控件、减少动效偏好支持。
+
+API：`GET /api/health`、`GET /api/meta`、`GET /api/report?session_id=&task_id=&model=`。HTML 设置了 CSP（`default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'`）、`nosniff`、`no-referrer`、`no-store`；所有报告派生字符串在写入 `innerHTML` 前通过 `esc()` 转义或使用 `textContent`。没有 HTML 表单提交或文件上传入口。
+
+Dashboard 在读取时重新运行确定性聚合；若价格表只更新了未用 Schema 的可节省估算，已保存的请求费用不会被重写（重新采集 / 重新导入才会按新价格计算）。数据库路径和价格文件路径由启动命令决定。
+
+---
+
+## 可选本地小模型增强
+
+> 默认关闭；不参与任何统计、Token 计数、费用或节省项计算。
+
+```powershell
+# 使用 Ollama（示例）
+ollama serve
+ollama pull qwen2.5:7b
+$env:PYTHONPATH = "src"
+python -m agentcost_lens enrich --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml `
+  --session sess-refactor-0412 --provider ollama --model qwen2.5:7b --endpoint http://127.0.0.1:11434
+
+# 使用 llama.cpp server 的 OpenAI 兼容接口
+llama-server -m .\models\your-model.gguf --port 8080
+python -m agentcost_lens enrich --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml `
+  --session sess-refactor-0412 --provider llamacpp --model local-model --endpoint http://127.0.0.1:8080
+```
+
+### 发送什么、不发送什么
+
+小模型只收到一段**聚合快照**：
+
+- `totals` 中的数值型 Token / 费用 / 占比 / 命中率 / 重试成本等指标；
+- 未使用 Schema 最多的至多 8 个工具的**名称**及其注入、调用、未用成本、归因费用、失败次数；
+- 纯规则发现的 `id`、`severity`、`title` 和已有节省估算（不含自由文本详情）；
+- 币种、tokenizer 名称和隐私声明。
+
+**不发送**：prompt、response、系统提示、工具参数、工具返回、会话/任务 ID、时间戳、请求 ID、API 密钥、文件路径或指纹。快照不依赖原文即可生成，专门避免把对话内容交给模型。
+
+模型输出被要求为严格 JSON：`{"summary", "anomalies": [...], "suggestions": [...]}`。本地代码校验结构、去除控制字符、限制条数与长度（最多 3 条异常、3 条建议，每条有上限）；非法输出记为 `invalid_model_output` 错误并保存为失败运行，不展示半成品。摘要和建议只保存到 `enrichment_runs` 并在 `enrich` 命令输出，**不会回流到任何统计字段或核心分析**。展示时会明确标注“语义摘要 / 建议，不参与统计”。
+
+### 触发条件、采样与每日上限
+
+- `enrichment.enabled` 默认 `false`、`auto_on_session_end` 默认 `false`。
+- **手动** `agentcost enrich` 是显式按需开启：不因 `enabled=false` 被拒，也不被采样率过滤，但仍受降级状态、每日调用上限、每日 Token 上限、GPU/存储/延迟护栏、每日调用预算、本地端点限制与超时约束。
+- **自动**只在 `enabled=true` 且 `auto_on_session_end=true` 时由内置代理进程的 `on_session_end` 通知；通知本身只做采样和入队，模型调用由 `EnrichmentService` 独立 daemon 线程执行。Python 嵌入方也可把自己的 `EnrichmentService` 作为 `Collector(..., enricher=service)` 传入。
+- 自动模式用密钥化的确定性采样：`HMAC-SHA256(fingerprint_key, "enrichment:" + session_id)` 映射到 `[0,1)`，小于 `sample_rate` 才运行。相同会话在相同数据库上可复现。手动触发不受采样率影响。
+- 每日计时按 **UTC 日期**；有效调用上限 = `min(enrichment.daily_limit, guardrails.max_daily_enrichment_calls)`。每次真实尝试（成功、估算成功、模型输出非法、HTTP 超时/失败）都计 1 次调用；成功响应即使输出非法也计入实际消耗的 Token。护栏跳过不会写模型运行行，也不消耗调用次数。
+- 达到任一上限后自动写入降级状态（纯规则模式），后续 `enrich` 返回 `degraded_rule_only` 跳过。`agentcost reset-degrade` 可以清除状态，但当天计数仍存在，因此再次调用还会被上限阻断，不会绕过护栏。
+- 本地模型 HTTP 客户端使用标准库 `urllib`，显式禁用环境代理与自动重定向；只允许 `http/https`，拒绝 URL 内凭据、查询串、片段。
+
+### 本地端点与隐私
+
+- 默认只允许 **loopback**（`localhost`、`127.0.0.0/8`、`::1`）端点。其他主机名或 IP 一律视为远程并拒绝，不探测 DNS。
+- 只有显式设置 `enrichment.allow_remote_endpoint=true` 或 `enrich --allow-remote-endpoint` 才允许远程端点；这意味着聚合元数据会离开本机，请确认符合你的政策。远程端点仍不支持 URL 内凭据。
+- `provider=ollama`：`POST <endpoint>/api/chat`，`stream=false`、`format="json"`，读取 `message.content`、`prompt_eval_count`、`eval_count`、时长字段。
+- `provider=llamacpp`：`POST <endpoint>/v1/chat/completions`（或 `/chat/completions`），`stream=false`，读取 `choices[0].message.content`、`usage`、可选 `timings.{prompt_ms,predicted_ms}`。
+- 引擎未返回 usage 时，用本地 tokenizer 估算并把运行状态标为 `ok_estimated`；`is_estimated` 也在命令输出中说明。不把缺失 usage 伪装成实测。
+- 验证方式说明：测试使用本机 loopback 的 HTTP 假模型服务器覆盖成功、缺失 usage、超时、HTTP 失败、非法输出、采样、上限与降级；没有在自动化测试中启动真实 Ollama / llama.cpp 权重，部署到你的模型时请先用一个会话核对引擎响应格式与耗时字段。
+
+**当前范围**：本地模型仅实现“规则摘要 + 异常解释 + 建议”。它不负责任务分类、上下文重要性打分或自动修改配置；这些不在本版实现中。
+
+---
+
+## 指标、费用与归因口径
+
+### Token 归一化
+
+规范记录保证：
+
+```text
+input_tokens         未缓存输入 Token
+cache_read_tokens    缓存读取 Token（通常有折扣）
+cache_write_tokens   缓存写入 Token
+reasoning_tokens     推理 Token，是 output_tokens 的子集
+output_tokens        总输出 Token（包含 reasoning_tokens）
+total_input_tokens   input_tokens + cache_read_tokens + cache_write_tokens
+total_tokens         total_input_tokens + output_tokens
+```
+
+- OpenAI Chat 的 `prompt_tokens` 已包含缓存 Token：`input_tokens = prompt_tokens − cached_tokens − cache_write_tokens`。
+- OpenAI Responses 的 `input_tokens` 同样按包含缓存处理并从 details 扣除。
+- Anthropic Messages 的 `input_tokens` 不含缓存桶（`cache_read_input_tokens` / `cache_creation_input_tokens` 单列），直接作为未缓存输入。
+- Ollama 原生用 `prompt_eval_count`、`eval_count`；支持 `prompt_eval_duration` / `eval_duration` / `total_duration`（纳秒 → 秒）。
+- 缺失或不完整/非法 usage：仅在成功响应上用本地 tokenizer 估算全部输入/输出，写 `is_estimated=true`、`usage_source=tokenizer:<name>`。错误且无 usage 的请求记为 0 Token、`usage_source=unavailable:<error>`，不虚构可计费 Token。有 usage 的错误请求仍按实测记录。
+- 估算值、实测 usage 与未定价状态各自独立；报告同时展示实测/估算请求数和已定价/未定价请求数。
+
+### 费用
+
+价格表为每百万 Token 的单价（TOML），例如：
+
+```toml
+currency = "USD"
+[models."gpt-4o"]
+input = 2.50
+output = 10.00
+cache_read = 1.25       # 省略时回退到 input
+cache_write = 2.50      # 省略时回退到 input
+```
+
+```text
+estimated_cost =
+  input_tokens × input_rate
+  + cache_read_tokens × cache_read_rate
+  + cache_write_tokens × cache_write_rate
+  + output_tokens × output_rate
+  全部 ÷ 1,000,000
+```
+
+- `reasoning_tokens` 已含在输出单价中，**不重复计费**。
+- 精确模型名优先，其次最长通配模式（如 `local-*`）；未匹配到就 `estimated_cost=null`、`price_source="unpriced"`。报告中的总费用只汇总已定价请求，并显示 `已定价 x/y`。
+- 估算费用不是供应商账单；价格是操作者配置的静态表，不是实时报价 API。示例中的三组价格均为合成演示用，请替换为你的实际合同价。
+- `examples/prices.toml` 与 `examples/example_prices.toml` 相同；`demo` 使用包内同一份示例价格。
+
+### 首屏指标公式
+
+| 指标 | 公式 / 含义 |
+|---|---|
+| 缓存读取 Token 占比 | `cache_read_tokens / total_tokens`（全部输入 + 输出中的占比） |
+| 缓存命中率 | `cache_read_tokens / total_input_tokens`（输入侧的 Token 加权命中率） |
+| 工具 Schema Token 占比 | `tool_schema_tokens / total_input_tokens` |
+| 上下文浪费率 | `unused_tool_schema_tokens / total_input_tokens`（未使用 Schema 造成的浪费率；本版定义） |
+| 未使用 Schema 占已注入比例 | `unused_tool_schema_tokens / tool_schema_tokens` |
+| 重试/循环费用 | 被规则标记（`is_retry or is_loop`）的请求的估算费用合计；可用已定价的命中请求数判断费用是否部分未知 |
+| 插件自身开销 | 见下方自监控指标；额外 API Token 结构上恒为 0 |
+
+**聚合的上下文/Schema 指标只计入 `total_input_tokens > 0` 的请求。** 失败且没有 usage 的错误请求仍计入请求数、延迟、重试/循环，但不会把其注入的工具 schema 计为“浪费”或虚增上下文覆盖率。报告明细中仍可看到该请求自身的 `context_breakdown` 与 `tool_schema_tokens` 分析值。
+
+### 工具 Schema Token 与未调用浪费
+
+- 对请求中每个 `tools` 定义做规范紧凑 JSON 序列化（排序键、UTF-8、无多余空白），再用本地 tokenizer 计数后求和。**工具 schema token 与上下文构成始终是 tokenizer 估算**，不来自提供商或模型；默认 `heuristic-v1` 是纯 Python 保守近似（英文约 4 字符/token、CJK 约 1 字/token、JSON 结构符号逐个计数），可能高估 schema 大小，应看趋势而不是把它当账单。
+- 可选 `tiktoken` 后端：设置 `AGENTCOST_LENS_TOKENIZER=tiktoken` 且安装 `tiktoken` 并配置 `TIKTOKEN_CACHE_DIR`，或显式设置 `AGENTCOST_LENS_TIKTOKEN_DOWNLOAD=1` 允许首次下载；加载失败自动回退到 heuristic。默认从不悄悄联网下载。
+- 在**同一请求**内，按实际 `tool_calls` 的 `name` 匹配注入工具：未匹配上的工具 schema token 计为未使用。工具调用可在响应中、也可通过 `on_tool_call` 补充；重复定义同名会合并 token。未定义的工具调用仍被记录与归因。
+- 未使用 Schema 的可节省估算 = 未使用 schema token × 该模型基础输入单价（按模型分别计价），再汇总。它未建模缓存折扣、是否可被真正移除、以及移除后的行为变化，是**上限提示**，不是账单承诺，也不自动执行任何裁剪。
+- `context_breakdown`：`system`（`system`/`developer` 消息与标签）、`tools`（工具 schema token）、`history`（其余消息，包括 tool 消息）、`memory`（`role=memory`、显式 `context_type/kind/channel=memory` 消息或顶层请求 `memory`）、`retrieved`（同理的 `retrieved/retrieval/rag` 或顶层 `retrieved`）。无法确定的 RAG 文本不会被模型猜测分类；请用显式标签。显式上下文覆盖率 = `context_total / total_input_tokens`，报告会展示未分解比例（估算偏差、包装层、图片、未标记内容等）。
+
+### 重试、循环与工具成本分配
+
+- **重试**：同会话、同请求指纹（请求内容规范化 + 本机 HMAC 密钥，原文不落库）在 `retry_window_seconds`（默认 600s）内再次出现，且时间戳不早于前一次。`attempt=prev.attempt+1`；前一次状态非 `ok` 时原因为 `retry_after_error`，否则为 `repeated_request_in_window`。这一定义也会把短时间内完全相同的成功请求标为疑似重试；它是确定性启发式，不是提供商重试日志。
+- **循环**：同会话、同工具、同参数哈希在 `loop_window_seconds`（默认 600s）内，包含当前调用的重复次数达到 `loop_repeat_threshold`（默认 3）时，把当前工具调用和所属请求标为 `is_loop=true`，记录 `loop_signature`（HMAC）。未提供参数时按空对象 `{}` 规范化；外部传入的 `args_hash` 或导入的哈希以 `ext:` 区分，不与本机 HMAC 混比。流式参数累积超过 262,144 字符时会截断，可能影响极长参数的精确哈希。
+- **重试/循环成本**只汇总被标记请求的估算费用，是上限提示；不代表前面所有关联请求都可避免。标记不是批评或中断请求，也不会自动干预 Agent。
+- **工具归因费用**：一个有工具调用的请求，其 `estimated_cost` 与各 Token 桶（输入/输出/缓存读/缓存写/推理）在**不同被调工具**之间**均分**；同一请求内重复调用同一工具不重复计份额。没有工具调用的请求费用归入 `no_tool_cost`。因此 `Σ allocated_cost + no_tool_cost = estimated_cost`（仅已定价费用）。这是可相加的归因口径，不是边际成本，不能与“未使用 Schema 可节省估算”相加。
+- 工具表还展示注入次数、调用请求数、调用次数、失败次数、注入 Schema、未用 Schema、未用费用上限估算、归因费用与归因 Token。工具调用失败 = 工具结果状态不在 `requested/running/succeeded`（如 `failed` / `error` / `timeout`）；仅发起未返回结果的调用不算失败。
+- 本地推理算力 `local_compute_seconds`：记录的本地引擎推理时间之和；平均延迟只对有延迟样本的请求取平均。
+
+---
+
+## 数据模型与 SQLite
+
+核心持久化记录（`requests` 表，其余字段为清晰归因而扩展）：
+
+```text
+request_id, session_id, task_id, model, provider, timestamp
+input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+tool_schema_tokens, unused_tool_schema_tokens, called_tool_schema_tokens, tool_result_tokens
+context_breakdown_json {system, tools, history, memory, retrieved}
+estimated_cost, currency, price_source
+latency_ms, time_to_first_token_ms, local_compute_seconds
+is_estimated, usage_source, status, error_class
+attempt, retry_of, retry_reason, loop_signature, is_retry, is_loop
+finish_reason, streamed, request_fingerprint, metadata_json, created_at
+```
+
+关联表：
+
+- `request_tools(request_id, tool_name, schema_tokens, called)`：每次注入的工具 schema 大小与是否被调用（无原文）。
+- `tool_invocations(request_id, call_id, tool_name, args_hash, status, error_class, latency_ms, result_tokens, is_loop)`：工具调用元数据。
+- `sessions(session_id, started_at, ended_at, task_id, status, ...)`：会话状态。
+- `plugin_metrics`：自监控快照累计值、队列深度、丢弃事件、已记录请求数、hook 调用次数、后台 worker 忙碌时间等。
+- `enrichment_runs`：本地增强尝试（状态、provider、model、端点主机名、Token、延迟、推理秒数、摘要、建议、错误类、是否手动）。
+- `meta`：schema 版本、本机随机 `fingerprint_key`、降级状态。
+
+SQLite 使用 WAL 与 `busy_timeout=10000`；采集热路径仅在后台线程执行短事务写入；导入 / CLI 走相同写接口。索引覆盖 session/task/model、指纹与工具哈希。当前 schema 版本为 1，遇到未知未来版本会明确拒绝。
+
+**默认不保存**：prompt / system / user / assistant / tool 内容、工具参数、工具返回、Authorization / Cookie / API key、任意请求或响应头。`metadata` 只保留白名单扁平键（`source`、`client`、`feature`、`environment`、`endpoint`、`route`、`tags`、`request_kind`、`http_status`、`finish_reason`、`sdk`），单个值有长度上限。`request_fingerprint` 与 `args_hash` 是用每库随机密钥计算的 HMAC-SHA256，不是原始明文哈希；更换数据库后相同输入的指纹不同。数据库本身未加密，请用你的操作系统文件权限保护。
+
+---
+
+## 自监控与降级护栏
+
+所有指标均在本地 SQLite `plugin_metrics` 中保留时间序列快照（后台 worker 每次处理事件后写入，或在手动增强后刷新）。报告 / Dashboard 展示累计值。
+
+| 指标 | 精确定义 | 默认关闭增强时 |
+|---|---|---|
+| `plugin_overhead_tokens` | **仅可选本地增强**消耗的 Token（输入 + 输出，来自引擎 usage 或本地 tokenizer 估算）；`enrichment_runs` 实际尝试汇总。包含输出非法但已真实消耗的 Token；传输失败记 0。 | 0 |
+| `plugin_overhead_latency_ms` | 主流程 hook 的**累计阻塞耗时**（`on_llm_request`、`on_llm_response`、`on_tool_call`、`on_tool_result`、`on_session_end`，包括内存分析、HMAC、入队和 `put_nowait`）；不包含后台 SQLite 写入与本地模型调用时间。后台 worker 忙碌时间另存于快照 `details.worker_busy_ms`。 | 微秒到毫秒级，实测由测试断言 |
+| `plugin_overhead_gpu_seconds` | 可选本地增强上报的推理秒数：Ollama 优先 `prompt_eval_duration + eval_duration`（否则 `total_duration`），llama.cpp 使用 `timings.prompt_ms + timings.predicted_ms`；缺失时为 0。这是 GPU 占用的**代理指标**，不读取显卡计数器，CPU 推理也计入。 | 0 |
+| `plugin_storage_mb` | SQLite 主文件 + `-wal` + `-shm` 的磁盘大小（MiB）。 | 约 0.1 MB 起 |
+
+其它可观测字段：`queue_depth`、`dropped_events`、`recorded_requests`、`hook_calls`、`worker_busy_ms`、`samples`。
+
+**自动降级触发**（任一）：
+
+1. `plugin_storage_mb > guardrails.max_storage_mb`（默认 100 MB）；
+2. 累计 `plugin_overhead_latency_ms > guardrails.max_total_overhead_latency_ms`（默认 5000 ms；达到后禁用可选小模型，规则采集继续）；
+3. 累计 `plugin_overhead_gpu_seconds > guardrails.max_total_overhead_gpu_seconds`（默认 120 s）；
+4. 当日本地增强实际尝试数 `>= min(enrichment.daily_limit, guardrails.max_daily_enrichment_calls)`（默认 20）；
+5. 当日本地增强 Token `>= guardrails.max_daily_enrichment_tokens`（默认 30000）。
+
+触发后 `meta.degraded_state` 记录原因、指标、时间；`enrich` 和自动服务跳过本地模型，返回 `degraded_rule_only`；收集、导入、规则归因、报告与 Dashboard 继续可用，报告追加“已自动降级为纯规则模式”的规则发现。`agentcost reset-degrade` 显式清除状态；若日限额未到且队列未超阈值即可重新手动运行；若仍超限会立即重新降级。状态在数据库全局生效，不是按会话分开的上限。
+
+额外 API Token 为 0 的保证来自结构：代理和 hooks 从不修改 / 追加发往上游 LLM 的提示或工具；小模型调用只访问你配置的本地（或显式允许的远程）模型端点，绝不复用上游 LLM 通道。本地增强每次调用自身消耗的 Token 通过 `plugin_overhead_tokens` 透明记录，不做“隐藏的免费模型调用”。如果本地模型开销阈值超限，降级停止它，从机制上避免成本“不减反升”。
+
+---
+
+## 配置
+
+完整示例见 [examples/config.toml](examples/config.toml)。默认配置文件位于 `~/.agentcost-lens/config.toml`（可选）；TOML 中相对路径相对于配置文件所在目录解析。优先级：显式 CLI 参数 / 指定配置文件 > 环境变量 > TOML > 默认值。
+
+| 环境变量 | 含义 |
+|---|---|
+| `AGENTCOST_LENS_HOME` | 默认数据目录（默认 `~/.agentcost-lens`） |
+| `AGENTCOST_LENS_CONFIG` | 配置文件路径 |
+| `AGENTCOST_LENS_DB` | SQLite 数据库路径 |
+| `AGENTCOST_LENS_PRICES` | 价格表 TOML 路径 |
+| `AGENTCOST_LENS_TOKENIZER` | `heuristic`（默认）或 `tiktoken` / `o200k_base` / `cl100k_base`；未知值安全回退 heuristic |
+| `AGENTCOST_LENS_TIKTOKEN_DOWNLOAD` | `1/true` 允许 tiktoken 首次联网下载编码文件（默认不允许） |
+| `TIKTOKEN_CACHE_DIR` | tiktoken 的本地编码缓存目录；未显式允许下载时必须已有本地缓存 |
+| `NO_COLOR` | 禁用终端颜色（与 `--no-color` 等效；非 TTY 自动无色） |
+
+配置校验失败（负数、越界采样率、非法布尔/数字、未知数字类型等）会给出明确错误并退出，不会静默使用危险值。`allow_remote_endpoint` 默认 false；采样率必须在 `[0,1]`。未显式指定不存在的配置文件会报错；默认用户配置文件不存在则使用安全默认值。
+
+---
+
+## 隐私与安全设计
+
+- **本地优先**：除代理按你的请求访问配置的上游 LLM、以及 `enrich` 按你的显式配置访问本地模型（或显式允许的远程模型）外，AgentCost Lens 不发起任何网络请求，不包含遥测、更新检查、CDN 资源或遥测 SDK。
+- **最小数据**：默认只存元数据、Token 数、费用估算、上下文分类计数、哈希、工具名与状态；不存 prompt/response/参数/返回/凭据。报告导出与 Dashboard 数据同样来自这些元数据。
+- **HMAC 而非裸哈希**：请求指纹和参数哈希均使用每库随机生成的 HMAC 密钥，降低离线字典比对风险；密钥只存本地 meta 表。
+- **导入器防御**：JSONL 单行默认上限 32 MiB；数值类型、布尔混淆、负数、超大值、非法时间戳都会被拒绝；SQLite 表 / 列名先经 schema 校验；导入错误不回显原行内容；元数据白名单过滤。
+- **代理防御**：默认仅 loopback 监听，无访问日志；捕获上限与严格 Content-Length / chunked 读取；请求头去除 AgentCost 跟踪头；响应头过滤逐跳头与 CR/LF 注入；仅捕获明确 LLM POST 路径；不在错误响应里泄漏上游正文或凭据；HTTPS 上游验证使用系统默认证书上下文。
+- **Dashboard 防御**：默认仅 loopback；只读本地 SQLite；内嵌脚本样式、无外部资源；CSP、`nosniff`、`no-referrer`、`no-store`；所有派生数据转义后进入 DOM；仅接受白名单筛选参数并限制长度。
+- **本地增强防御**：默认关闭；默认仅 loopback 端点、禁用环境代理/重定向；不发送原文；严格 JSON 输出校验与长度上限；限额与自动降级；摘要仅供人阅读，不参与任何计算。
+- **透明性**：报告注释、CLI 与 Dashboard 都会明确标注“估算”“不是账单”“模拟 / 上限口径”。
+
+如果你在不可信的多用户机器上运行，请注意本地 SQLite 和默认配置没有多租户隔离，也不内置数据库加密；请依靠操作系统账户和文件 ACL 保护数据目录。不要将没有额外认证的 `proxy` / `dashboard` 暴露到不可信网络。
+
+---
+
+## 测试与验证
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m unittest discover -s tests -v
+```
+
+当前共 **86 个测试**（约 27 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游与假本地模型服务器，不向真实 API 发送请求。
+
+| 测试文件 | 重点覆盖 |
+|---|---|
+| `tests/test_scaffold.py` | 规范化 usage（OpenAI/Responses/Anthropic/Ollama）、缓存桶不重复、Clamp、估算标注、费用、配置校验、HMAC 指纹、SQLite 主文件与 WAL 无 prompt 泄漏 |
+| `tests/test_collector.py` | 五个 hooks 完整生命周期、重试/循环、提前/晚到工具事件、未完成请求、队列满不阻塞与丢弃计数、阈值降级、reset、错误不外抛、元数据白名单 |
+| `tests/test_importers.py` | 混合 JSONL 形状、无用量估算、Ollama 原生算力、Anthropic 缓存、重复导入幂等、坏行跳过且不回显、泛型 SQLite 列与整行、Lens DB 复制、导入触发循环/重试检测 |
+| `tests/test_proxy.py` | 请求逐字节透传、头部剥离、非流式与 SSE usage、SSE 工具调用累积、无 usage 估算、首块即时到达、错误透传与重试、上游连接失败、非 LLM 端点不采集、DB 无原文 / 密钥 |
+| `tests/test_reports.py` | 汇总指标公式、分层聚合可相加、零 Token 错误不虚增上下文浪费、工具均分归因、未定价模型不按 $0、规则发现、四种输出、CSV 数据集、空库与筛选、敏感内容不泄漏 |
+| `tests/test_cli.py` | demo 全流程与重复幂等、导入→筛选报告→导出、空库报告、init/status/metrics/reset-degrade、用户错误非零退出、Lens DB 复制、示例 SQLite 导入、dashboard-data |
+| `tests/test_dashboard.py` | 内嵌页面与安全头 / 无外部资源、health/meta/report API、筛选与参数校验、只读数据库不改变文件 |
+| `tests/test_enrich.py` | 手动 Ollama / llama.cpp 成功、仅聚合快照、缺失 usage 估算并标注、超时 / HTTP 失败 / 非法输出、日调用上限与 Token / GPU 预算自动降级、零调用上限、远程端点拒绝、采样确定性、自动服务不阻塞且先等异步记录落库、CLI 集成 |
+
+Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规则发现与上下文构成、工具视图切换和模型筛选（截图见 `docs/`）；JS 内嵌脚本经 Node 语法检查，浏览器控制台无错误。
+
+---
+
+## 里程碑状态
+
+| 里程碑 | 状态 | 内容 |
+|---|---|---|
+| M0 脚手架 | 完成 | 包结构、领域模型、配置、价格表、tokenizer、SQLite schema、测试基础 |
+| M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
+| M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
+| M3 可选增强 | 完成 | 零依赖本地 Dashboard、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
+| M4 发布打磨 | 完成（v0.1.0 MVP） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、最终回归与提交；未发布到 PyPI |
+
+后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
+
+---
+
+## 已知限制与非目标
+
+- 不是账单或财务对账系统；价格表静态，估算可能有偏差，最终以供应商账单为准。
+- 默认 heuristic tokenizer 是近似值，尤其工具 schema 里的 JSON 标点可能被高估；需要更接近真实 BPE 估算时显式启用 tiktoken 缓存或注入自定义 `TokenCounter`。
+- 代理只捕获 OpenAI 兼容的 HTTP JSON / SSE 端点；不捕获嵌入、图像、语音、WebSocket，且不解析压缩的上游响应（捕获不到 usage 时保守处理，转发不受影响）。
+- 自动“重试 / 循环”是确定性启发式，不读取供应商内部状态，也不理解语义级重复；可能产生假阳性 / 假阴性，报告均给出触发规则与上限口径。
+- 工具归因费用为均分口径，不是每个工具调用真实的边际成本；未使用 schema 可节省估算按基础输入单价，不建模缓存折扣与实际行为变化。
+- 本地小模型只提供摘要、异常解释、建议；不分类任务、不打上下文重要性分；自动会话结束触发仅在启用且由内置 proxy 进程或嵌入方传入 `EnrichmentService` 时生效，`import-log` 导入器不会自动调用模型。Dashboard 不内置手动 enrich 按钮，用 CLI。
+- 实时 Dashboard 在每次请求时重新聚合并读取当前 SQLite；海量历史数据（数十万请求）尚未做分页、归档或增量物化，可能变慢。CSV `requests` 与 JSON 含全量明细；Dashboard 请求表只显示最近 100 条。
+- 数据库无加密、无多租户、无用户认证；默认监听 loopback，若覆盖绑定地址请自行承担网络边界风险。
+- `demo` 中的内容、供应商名称与价格完全是合成演示，不代表真实产品价格或真实用户数据。
+
+**明确非目标**：不做企业级多租户平台；不自动修改 Agent 配置、工具集或提示；不让模型在回答中附带自身 Token 统计；不默认实时调用小模型分析请求；不默认上传任何数据；不自动执行优化或部署。
+
+---
+
+## 项目结构
+
+```text
+agentcost-lens/
+├─ README.md
+├─ LICENSE
+├─ pyproject.toml
+├─ src/agentcost_lens/
+│  ├─ models.py        领域模型、输入校验、元数据白名单
+│  ├─ config.py        TOML / 环境变量配置
+│  ├─ tokens.py        离线 heuristic 与可选显式 tiktoken
+│  ├─ pricing.py       可配置价格表（Decimal 计算、未定价为 null）
+│  ├─ attribution.py   usage 归一化、上下文/schema 分析、记录构建
+│  ├─ protocol.py      OpenAI / Responses / Anthropic / Ollama 与 SSE 累积
+│  ├─ collector.py     五个运行时 hooks、后台 SQLite 写线程、自监控/降级
+│  ├─ proxy.py         标准库 OpenAI 兼容旁路代理
+│  ├─ importers.py     JSONL、SQLite、Lens DB 导入
+│  ├─ db.py            SQLite schema、事务、模式检测、自监控/增强存储
+│  ├─ insights.py      纯规则可节省项
+│  ├─ reports.py       聚合、终端 / Markdown / JSON / CSV 报告
+│  ├─ dashboard.py     标准库本地只读 Dashboard（内嵌页面）
+│  ├─ enrich.py        可选本地 Ollama / llama.cpp 摘要与护栏
+│  ├─ cli.py           argparse CLI（python -m agentcost_lens 入口）
+│  ├─ data/            包内合成示例 JSONL / 示例价格
+│  └─ __main__.py
+├─ examples/
+│  ├─ session.jsonl / example_session.jsonl   11 条合成会话
+│  ├─ prices.toml / example_prices.toml       合成演示价格（非实时）
+│  ├─ app_logs.sqlite3                        SQLite logs 表示例
+│  └─ config.toml                             完整配置模板
+├─ scripts/generate_examples.py               可复现生成示例 JSONL / SQLite
+├─ docs/dashboard.png, docs/dashboard-findings.png
+└─ tests/                                     8 个 unittest 文件，共 86 个测试
+```
+
+---
+
+## 许可证
+
+MIT。见 [LICENSE](LICENSE)。

@@ -816,7 +816,7 @@ def render_terminal(
             "  工具归因费用：调用该工具的请求估算费用，在该请求不同被调工具间均分；无工具调用请求的费用归入“未归属工具”，不代表边际成本。"
         )
         lines.append(
-            f"  已分配给工具 {_fmt_cost(totals['tool_attributed_cost'], currency)}；未归属工具（请求含工具调用之外的请求）"
+            f"  已分配给工具 {_fmt_cost(totals['tool_attributed_cost'], currency)}；未归属工具（无工具调用的请求）"
             f" {_fmt_cost(totals['no_tool_cost'], currency)}；两者之和等于已定价估算费用。"
         )
         lines.append(
@@ -907,12 +907,21 @@ def render_markdown(report: Mapping[str, Any], *, max_detail_rows: int = 100) ->
         lines.append("")
     lines.append("## 核心指标（首屏）")
     lines.append("")
+    unused_savings_text = (
+        "—"
+        if totals["unused_tool_schema_tokens"] == 0
+        else (
+            _fmt_cost(totals.get("unused_schema_cost_estimate"), currency)
+            if totals.get("unused_schema_cost_estimate") is not None
+            else "费用未知（未定价）"
+        )
+    )
     kpis: list[tuple[str, str, str]] = [
         ("请求数", f"{_fmt_int(totals['requests'])}", f"实测 {_fmt_int(totals['measured_usage_requests'])} · 估算 {_fmt_int(totals['estimated_usage_requests'])} · 非 ok {_fmt_int(totals['error_requests'])}"),
         ("估算费用", _fmt_cost(totals["estimated_cost"], currency) if totals["priced_requests"] else "—", f"已定价 {totals['priced_requests']}/{totals['requests']}；未定价 {totals['unpriced_requests']}；不是账单"),
         ("缓存读取 Token 占比", _fmt_pct(totals["cache_read_share"]), f"缓存读取 {_fmt_int(totals['cache_read_tokens'])}，占全部 Token；输入缓存命中率 {_fmt_pct(totals['cache_hit_rate'])}"),
         ("工具 Schema Token 占比", _fmt_pct(totals["tool_schema_token_share"]), f"注入 Schema {_fmt_int(totals['tool_schema_tokens'])} Token，占输入 Token；本地 tokenizer 估算"),
-        ("注入但未调用 Schema 浪费", _fmt_int(totals["unused_tool_schema_tokens"]), f"占输入 Token {_fmt_pct(totals['context_waste_rate'])}；占注入 Schema {_fmt_pct(totals['unused_schema_token_share'])}；按输入单价上限估算节省 {_fmt_cost(totals.get('unused_schema_cost_estimate'), currency) if totals.get('unused_schema_cost_estimate') is not None else '费用未知（未定价）'}"),
+        ("注入但未调用 Schema 浪费", _fmt_int(totals["unused_tool_schema_tokens"]), f"占输入 Token {_fmt_pct(totals['context_waste_rate'])}；占注入 Schema {_fmt_pct(totals['unused_schema_token_share'])}；按输入单价上限估算节省 {unused_savings_text}"),
         ("上下文浪费率", _fmt_pct(totals["context_waste_rate"]), "未使用工具 Schema Token / 总输入 Token"),
         ("重试/循环成本", _fmt_cost(totals["retry_loop_cost"], currency) if totals.get("priced_retry_loop_requests", 0) > 0 else ("—" if totals["retry_loop_requests"] else _fmt_cost(0, currency)), f"命中 {totals['retry_loop_requests']} 个请求（重试 {totals['retry_requests']}，循环 {totals['loop_requests']}），占已定价费用 {_fmt_pct(totals['retry_loop_cost_share'])}"),
         ("缓存命中率", _fmt_pct(totals["cache_hit_rate"]), "缓存读取 Token / 总输入 Token（input + cache_read + cache_write）"),

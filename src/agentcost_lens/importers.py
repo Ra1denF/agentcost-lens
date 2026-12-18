@@ -137,6 +137,16 @@ def _infer_provider(
         "message" in response_payload or "response" in response_payload
     ):
         return "ollama"
+    if response_payload.get("type") == "message" and (
+        "cache_read_input_tokens" in response_payload
+        or "cache_creation_input_tokens" in response_payload
+        or any(
+            isinstance(block, Mapping) and block.get("type") == "tool_use"
+            for block in (response_payload.get("content") or [])
+            if isinstance(response_payload.get("content"), (list, tuple))
+        )
+    ):
+        return "anthropic"
     return "openai"
 
 
@@ -536,4 +546,3 @@ def import_lens_db(
         else:
             stats.duplicates += 1
     return stats
-

@@ -356,12 +356,11 @@ def build_enrichment_snapshot(report: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "schema": "agentcost-lens.enrichment-snapshot.v1",
         "currency": report.get("currency", "USD"),
-        "period": report.get("period", {}),
         "totals": totals_snapshot,
         "tools": tool_names_snapshot,
         "rule_findings": findings,
         "tokenizer": report.get("tokenizer"),
-        "privacy": "aggregate metadata only; no prompts, responses, arguments or session identifiers",
+        "privacy": "aggregate metadata only; no prompts, responses, arguments, timestamps or session identifiers",
     }
 
 
