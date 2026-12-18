@@ -71,6 +71,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.watch < 0:
         parser.error("--watch must be non-negative")
     db = Database(Path(args.db).expanduser())
+    if args.watch and args.session:
+        # Remember the live sync target so the desktop shortcut's manual HUD
+        # launcher opens the current session without needing DSH env vars.
+        try:
+            launch_config = Path(args.db).expanduser().resolve().parent / "hud-launch.json"
+            launch_config.write_text(
+                json.dumps(
+                    {
+                        "db": str(Path(args.db).expanduser().resolve()),
+                        "prices": str((ROOT / "prices" / "deepseek-cn.toml").resolve()),
+                        "session_id": args.session,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
     first = True
     last_state: str | None = None
     last_pause_message = 0.0
