@@ -252,6 +252,19 @@ class Database:
             conn.commit()
 
     # -- self-monitor degradation state -----------------------------------
+    def is_capture_enabled(self) -> bool:
+        """Whether live capture (proxy/hooks) is enabled; default is on."""
+
+        raw = self.get_meta("capture_enabled")
+        if raw is None:
+            return True
+        return str(raw).strip().lower() not in {"0", "false", "off", "no"}
+
+    def set_capture_enabled(self, enabled: bool) -> None:
+        """Persist the master live-capture switch for all local processes."""
+
+        self.set_meta("capture_enabled", "1" if enabled else "0")
+
     def get_degrade_state(self) -> dict[str, Any]:
         raw = self.get_meta("degraded_state")
         if not raw:

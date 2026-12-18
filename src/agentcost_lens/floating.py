@@ -13,7 +13,7 @@ import queue
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -155,6 +155,7 @@ class FloatingSnapshot:
     dropped_events: int = 0
     degraded: bool = False
     degrade_reason: str | None = None
+    capture_enabled: bool = True
     generated_at: str = ""
     session_id: str | None = None
     task_id: str | None = None
@@ -198,6 +199,7 @@ class FloatingSnapshot:
             dropped_events=int(monitor.get("dropped_events", 0) or 0),
             degraded=bool(monitor.get("degraded", False)),
             degrade_reason=monitor.get("degrade_reason"),
+            capture_enabled=bool(monitor.get("capture_enabled", True)),
             generated_at=str(report.get("generated_at", "") or ""),
             session_id=filters.get("session_id"),
             task_id=filters.get("task_id"),
@@ -286,6 +288,11 @@ class FloatingModel:
         self.last_error = None
         return snapshot
 
+    def set_capture_enabled(self, enabled: bool) -> None:
+        """Persist the live-capture master switch (runs on a UI worker thread)."""
+
+        Database(self.config.db_path).set_capture_enabled(bool(enabled))
+
 
 def _local_time_text(iso_timestamp: str) -> str:
     try:
@@ -309,7 +316,11 @@ def floating_view(
     currency = snapshot.currency
     scope = floating_scope_label(snapshot.session_id, snapshot.task_id, snapshot.model)
     view: dict[str, str] = {
-        "badge": "已降级 · 纯规则" if snapshot.degraded else f"LIVE · {interval_text}s",
+        "badge": (
+            "已暂停采集"
+            if not snapshot.capture_enabled
+            else ("已降级 · 纯规则" if snapshot.degraded else f"LIVE · {interval_text}s")
+        ),
         "cost_label": f"估算费用 · {scope}",
         "cost_sub": "",
         "cost": "—",
@@ -440,10 +451,13 @@ class FloatingWindow:
         self.model = model
         self.interval_seconds = validate_refresh_interval(interval_seconds)
         self.interval_ms = max(1, int(round(self.interval_seconds * 1000)))
-        self._queue: "queue.Queue[tuple[int, FloatingSnapshot | None, str | None]]" = queue.Queue()
+        self._queue: "queue.Queue[tuple[Any, ...]]" = queue.Queue()
         self._closed = False
         self._refreshing = False
         self._generation = 0
+        self._capture_enabled = True
+        self._capture_revision = 0
+        self._toggle_busy = False
         self._timer_id: str | None = None
         self._poll_id: str | None = None
         self._drag_offset: tuple[int, int] | None = None
@@ -551,12 +565,42 @@ class FloatingWindow:
             bd=0,
         )
         self.badge_label.pack(side="left", padx=(px(8), 0))
+        self.toggle_label = tk.Label(
+            header,
+            text="采集",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["label"],
+            cursor="hand2",
+        )
+        self.toggle_label.pack(side="left", padx=(px(8), px(3)))
+        self.toggle_canvas = tk.Canvas(
+            header,
+            width=px(36),
+            height=px(20),
+            bg=self.BG,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._toggle_track = self.toggle_canvas.create_line(
+            px(10), px(10), px(26), px(10), width=px(18), fill="#3a5147", capstyle="round"
+        )
+        self._toggle_knob = self.toggle_canvas.create_oval(
+            px(3), px(3), px(17), px(17), fill=self.INK, outline=""
+        )
+        self.toggle_canvas.pack(side="left")
+        for widget in (self.toggle_canvas, self.toggle_label):
+            widget.bind("<Button-1>", self._on_toggle_clicked)
+            widget.bind("<Enter>", self._on_toggle_hover_in)
+            widget.bind("<Leave>", self._on_toggle_hover_out)
         self.close_button = self._make_button(header, "×", self.close, close=True)
         self.close_button.pack(side="right", padx=(px(3), 0))
         self.refresh_button = self._make_button(header, "刷新", self.request_refresh)
         self.refresh_button.pack(side="right")
         for widget in (header, logo, title, self.badge_label):
             self._bind_drag(widget)
+        self._draw_toggle()
 
         body = tk.Frame(outer, bg=self.BG)
         body.pack(fill="both", expand=True, padx=px(13), pady=(0, px(9)))
@@ -776,6 +820,89 @@ class FloatingWindow:
     def _on_drag_end(self, _event: Any) -> None:
         self._drag_offset = None
 
+    # -- capture master switch ---------------------------------------------
+    def _draw_toggle(self) -> None:
+        """Draw the small pill switch from the current capture state."""
+
+        if not hasattr(self, "toggle_canvas"):
+            return
+        px = self._px
+        if self._capture_enabled:
+            track = "#7fb33d"
+            x0, x1 = px(19), px(33)
+        else:
+            track = "#3a5147"
+            x0, x1 = px(3), px(17)
+        try:
+            self.toggle_canvas.itemconfigure(self._toggle_track, fill=track)
+            self.toggle_canvas.coords(self._toggle_knob, x0, px(3), x1, px(17))
+        except Exception:
+            pass
+
+    def _on_toggle_hover_in(self, _event: Any) -> None:
+        try:
+            self.toggle_label.configure(fg=self.INK)
+        except Exception:
+            pass
+
+    def _on_toggle_hover_out(self, _event: Any) -> None:
+        try:
+            self.toggle_label.configure(fg=self.MUTED)
+        except Exception:
+            pass
+
+    def _on_toggle_clicked(self, _event: Any) -> None:
+        self.toggle_capture()
+
+    def toggle_capture(self) -> None:
+        """Request the opposite live-capture state; persistence runs off the UI thread."""
+
+        if self._closed or self._toggle_busy:
+            return
+        target = not self._capture_enabled
+        self._toggle_busy = True
+        worker = threading.Thread(
+            target=self._toggle_worker,
+            args=(target,),
+            name="agentcost-lens-floating-switch",
+            daemon=True,
+        )
+        worker.start()
+
+    def _toggle_worker(self, target: bool) -> None:
+        try:
+            self.model.set_capture_enabled(bool(target))
+        except Exception as exc:
+            message = str(exc).strip() or type(exc).__name__
+            self._queue.put(("toggle", target, message))
+        else:
+            self._queue.put(("toggle", target, None))
+
+    def _handle_toggle_result(self, target: bool | None, error: str | None) -> None:
+        if self._closed:
+            return
+        self._toggle_busy = False
+        if error is not None or target is None:
+            self._show_error("开关切换失败：" + (error or "未知错误"), prefix="")
+            return
+        self._capture_enabled = bool(target)
+        self._capture_revision += 1
+        self._draw_toggle()
+        if self._has_snapshot and self._last_snapshot is not None:
+            self._last_snapshot = replace(self._last_snapshot, capture_enabled=self._capture_enabled)
+            self._view = floating_view(self._last_snapshot, interval_seconds=self.interval_seconds)
+            self._set_view(self._view)
+            degraded = bool(self._last_snapshot.degraded)
+            self._set_dot(self.AMBER if (self._capture_enabled is False or degraded) else self.GREEN)
+            self._set_badge_mode(degraded=degraded)
+            self._fit_height()
+        else:
+            self._set_badge_mode(degraded=False)
+        # Pull fresh history immediately when idle; if a refresh was already in
+        # flight, its result is reconciled with the new capture revision.
+        if not self._refreshing:
+            self.request_refresh()
+
     # -- refresh scheduling -----------------------------------------------
     def start(self) -> None:
         if self._closed:
@@ -820,26 +947,27 @@ class FloatingWindow:
         self._refreshing = True
         self._generation += 1
         generation = self._generation
+        revision = self._capture_revision
         try:
             self.refresh_button.configure(state="disabled", text="…")
         except Exception:
             pass
         worker = threading.Thread(
             target=self._refresh_worker,
-            args=(generation,),
+            args=(generation, revision),
             name="agentcost-lens-floating-refresh",
             daemon=True,
         )
         worker.start()
 
-    def _refresh_worker(self, generation: int) -> None:
+    def _refresh_worker(self, generation: int, revision: int) -> None:
         try:
             snapshot = self.model.refresh()
         except Exception as exc:
             message = str(exc).strip() or type(exc).__name__
-            self._queue.put((generation, None, message))
+            self._queue.put(("refresh", generation, revision, None, message))
         else:
-            self._queue.put((generation, snapshot, None))
+            self._queue.put(("refresh", generation, revision, snapshot, None))
 
     def _poll_results(self) -> None:
         if self._closed:
@@ -847,10 +975,22 @@ class FloatingWindow:
         try:
             while True:
                 try:
-                    generation, snapshot, error = self._queue.get_nowait()
+                    item = self._queue.get_nowait()
                 except queue.Empty:
                     break
+                kind = item[0]
+                if kind == "toggle":
+                    _, target, error = item
+                    self._handle_toggle_result(target, error)
+                    continue
+                if kind != "refresh":
+                    continue
+                _, generation, revision, snapshot, error = item
                 if generation == self._generation:
+                    if snapshot is not None and revision < self._capture_revision:
+                        # A switch write finished while this refresh was reading;
+                        # keep current history/metrics and the newer switch state.
+                        snapshot = replace(snapshot, capture_enabled=self._capture_enabled)
                     self._apply_result(snapshot, error)
         finally:
             if not self._closed:
@@ -870,11 +1010,13 @@ class FloatingWindow:
         if error is not None or snapshot is None:
             self._show_error(error or "未知错误")
         else:
+            self._capture_enabled = bool(snapshot.capture_enabled)
             self._last_snapshot = snapshot
             self._has_snapshot = True
             self._view = floating_view(snapshot, interval_seconds=self.interval_seconds)
             self._set_view(self._view)
-            self._set_dot(self.AMBER if snapshot.degraded else self.GREEN)
+            self._draw_toggle()
+            self._set_dot(self.AMBER if (snapshot.degraded or not snapshot.capture_enabled) else self.GREEN)
             self._set_badge_mode(degraded=snapshot.degraded)
             self._fit_height()
         self._schedule_next()
@@ -889,6 +1031,9 @@ class FloatingWindow:
         if error:
             self.vars["badge"].set("同步异常")
             self.badge_label.configure(bg="#4d3423", fg=self.AMBER)
+        elif not self._capture_enabled:
+            self.badge_label.configure(bg="#4d3423", fg=self.AMBER)
+            self.vars["badge"].set("已暂停采集")
         elif degraded:
             self.badge_label.configure(bg="#4d3423", fg=self.AMBER)
             self.vars["badge"].set("已降级 · 纯规则")
@@ -902,9 +1047,9 @@ class FloatingWindow:
         except Exception:
             pass
 
-    def _show_error(self, error: str) -> None:
+    def _show_error(self, error: str, *, prefix: str = "刷新失败：") -> None:
         short = _shorten(error, 34)
-        self.vars["footer_ok"].set("刷新失败：" + short)
+        self.vars["footer_ok"].set(prefix + short)
         # Keep the last good numbers visible; only the status turns warning-colored.
         self._set_dot(self.RED)
         self._set_badge_mode(degraded=bool(self._last_snapshot and self._last_snapshot.degraded), error=True)

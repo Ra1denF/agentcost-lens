@@ -410,13 +410,16 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
   function renderMode(monitor) {
     const pill = $("mode-pill");
     let label = "规则模式";
-    if (monitor.degraded) label = "已降级 · 纯规则";
+    if (monitor.capture_enabled === false) label = "已暂停采集";
+    else if (monitor.degraded) label = "已降级 · 纯规则";
     else if (Number(monitor.plugin_overhead_tokens || 0) > 0) label = "规则 + 本地增强";
     pill.textContent = label;
-    pill.classList.toggle("is-warn", !!monitor.degraded);
-    setText("mode-note", monitor.degraded
-      ? "已自动降级为纯规则模式：" + (monitor.degrade_reason || "超过护栏阈值") + "。采集与规则归因继续运行；可选本地增强已禁用。"
-      : "规则模式正常。本地小模型增强默认关闭；仅在配置且阈值内按需/会话结束后运行，不参与任何统计。额外 API Token 始终为 0。");
+    pill.classList.toggle("is-warn", !!monitor.degraded || monitor.capture_enabled === false);
+    setText("mode-note", monitor.capture_enabled === false
+      ? "实时采集开关已关闭：代理与 hooks 仍正常转发 / 执行，但不再记录新的 LLM 请求，也不会调用本地小模型；当前显示历史数据。可在悬浮窗点击“采集”开关，或运行 agentcost switch on 恢复。"
+      : monitor.degraded
+        ? "已自动降级为纯规则模式：" + (monitor.degrade_reason || "超过护栏阈值") + "。采集与规则归因继续运行；可选本地增强已禁用。"
+        : "规则模式正常。本地小模型增强默认关闭；仅在配置且阈值内按需/会话结束后运行，不参与任何统计。额外 API Token 始终为 0。");
   }
   function renderKpis(r) {
     const t = r.totals, m = r.self_monitor || {}, currency = r.currency || "USD";
@@ -437,7 +440,7 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
     setText("kpi-retry-sub", "重试 " + int(t.retry_requests) + " · 循环 " + int(t.loop_requests) + " · 占已定价费用 " + ratio(t.retry_loop_cost_share) + (t.priced_retry_loop_requests ? " · 上限提示" : ""));
     setText("kpi-requests", int(t.requests));
     setText("kpi-requests-sub", "实测 usage " + int(t.measured_usage_requests) + " · 估算 " + int(t.estimated_usage_requests) + " · 非 ok " + int(t.error_requests) + " · 平均延迟 " + ms(t.latency_ms_avg) + " · 本地算力 " + num(t.local_compute_seconds, 2) + " s");
-    setText("kpi-plugin-main", m.degraded ? "已降级 · 纯规则模式" : (Number(m.plugin_overhead_tokens || 0) > 0 ? "规则 + 可选本地增强" : "规则模式 · 本地增强默认关闭"));
+    setText("kpi-plugin-main", m.capture_enabled === false ? "已暂停采集 · 历史数据" : (m.degraded ? "已降级 · 纯规则模式" : (Number(m.plugin_overhead_tokens || 0) > 0 ? "规则 + 可选本地增强" : "规则模式 · 本地增强默认关闭")));
     setText("kpi-plugin-sub", "队列丢弃 " + int(m.dropped_events) + " · hook 调用 " + int(m.hook_calls) + " · 采样 " + int(m.samples) + " 次快照 · 额外 API Token 结构上恒为 0");
     setText("ov-tokens", int(m.plugin_overhead_tokens) + " tok");
     setText("ov-latency", num(m.plugin_overhead_latency_ms, 3) + " ms");
@@ -716,6 +719,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                         "requests": owner.db.count_requests(),
                         "filters": options,
                         "degraded": bool(degrade.get("degraded")),
+                        "capture_enabled": owner.db.is_capture_enabled(),
                         "prices_configured": bool(owner.price_table.patterns),
                     },
                 )

@@ -131,6 +131,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=_cmd_floating)
 
+    p = sub.add_parser("switch", help="查看或设置实时采集总开关（on / off / status）")
+    _add_common(p)
+    p.add_argument(
+        "state",
+        nargs="?",
+        choices=["on", "off", "status"],
+        default="status",
+        help="on=恢复实时采集，off=暂停新的实时采集，status=查看当前状态（默认）",
+    )
+    p.set_defaults(func=_cmd_switch)
+
     p = sub.add_parser("status", help="显示数据库位置、记录数、降级状态与最新自监控")
     _add_common(p)
     p.set_defaults(func=_cmd_status)
@@ -402,6 +413,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     print(f"数据库: {config.db_path}")
     print(f"  请求数: {db.count_requests()}  ·  会话数: {len(db.get_sessions())}  ·  存储: {db.storage_mb():.3f} MB")
     print(f"  价格表: {config.prices_path or '未配置'}  ·  tokenizer: {get_tokenizer().name}")
+    print(f"  采集开关: {'开启（实时采集）' if db.is_capture_enabled() else '已暂停（保留历史数据）'}")
     print(f"  降级状态: {'已降级为纯规则模式' if degrade.get('degraded') else '正常'}")
     if degrade.get("degraded"):
         print(f"    原因: {degrade.get('reason')}")
@@ -413,6 +425,25 @@ def _cmd_status(args: argparse.Namespace) -> int:
             f"GPU {latest['plugin_overhead_gpu_seconds']:.3f} s · SQLite 状态 {latest['plugin_storage_mb']:.3f} MB"
         )
         print(f"    队列丢弃事件: {latest['dropped_events']} · 已记录请求: {latest['recorded_requests']} · 最近快照: {latest['timestamp']}")
+    return 0
+
+
+def _cmd_switch(args: argparse.Namespace) -> int:
+    config = _resolve_config(args)
+    db = Database(config.db_path)
+    if args.state == "off":
+        db.set_capture_enabled(False)
+        print("实时采集已暂停：代理与 hooks 仍正常转发 / 执行，但不再记录新的 LLM 请求，也不会调用本地小模型增强。")
+        print("历史数据与报告保持可读；运行中的代理 / hooks 会在约 0.3 秒内同步，新启动进程立即生效。")
+        print("恢复：agentcost switch on，或在悬浮窗点击“采集”开关。")
+    elif args.state == "on":
+        db.set_capture_enabled(True)
+        print("实时采集已开启：新的 LLM 请求将重新记录，历史数据保持不变（不会补记暂停期间的请求）。")
+        print("运行中的代理 / hooks 会在约 0.3 秒内同步；新启动进程立即生效。")
+    else:
+        print(f"实时采集开关：{'开启' if db.is_capture_enabled() else '已暂停'}")
+        print(f"数据库：{config.db_path}")
+        print(f"本地小模型增强：{'已启用' if config.enrichment.enabled else '默认关闭'}（暂停采集期间也不会调用）")
     return 0
 
 
@@ -433,6 +464,7 @@ def _cmd_metrics(args: argparse.Namespace) -> int:
         "recorded_requests": latest["recorded_requests"] if latest else 0,
         "latest_snapshot_at": latest["timestamp"] if latest else None,
         "details": latest["details"] if latest else {},
+        "capture_enabled": bool(db.is_capture_enabled()),
         "degraded": bool(degrade.get("degraded")),
         "degrade_reason": degrade.get("reason"),
         "degrade_metric": degrade.get("metric"),
@@ -444,6 +476,7 @@ def _cmd_metrics(args: argparse.Namespace) -> int:
         print(f"  plugin_overhead_gpu_seconds:   {payload['plugin_overhead_gpu_seconds']:.3f}  （本地增强推理秒数）")
         print(f"  plugin_storage_mb:             {payload['plugin_storage_mb']:.3f}  （SQLite + WAL + SHM）")
         print(f"  队列深度 / 丢弃事件:            {payload['queue_depth']} / {payload['dropped_events']}")
+        print(f"  采集开关:                      {'开启' if payload['capture_enabled'] else '已暂停（保留历史数据）'}")
         print(f"  降级状态:                      {'已降级为纯规则模式' if payload['degraded'] else '正常'}")
         if payload["degraded"]:
             print(f"    原因: {payload['degrade_reason']}")

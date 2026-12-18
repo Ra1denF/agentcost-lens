@@ -189,6 +189,25 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         )
 
     monitor = report.get("self_monitor", {})
+    if monitor.get("capture_enabled") is False:
+        findings.append(
+            {
+                "id": "capture_paused",
+                "severity": "warning",
+                "title": "实时采集开关已关闭，当前仅展示历史数据",
+                "detail": (
+                    "新到达的 LLM 请求不会进入统计，但代理与运行时 hooks 仍正常转发 / 执行，"
+                    "不会阻塞宿主请求。已有记录、导入、报告与 Dashboard 仍可查看；已开始处理的请求会正常完成记录。"
+                ),
+                "recommendation": (
+                    "需要重新采集时，在悬浮窗点击“采集”开关，或运行 `agentcost switch on` / "
+                    "`agentcost float` 再点开关；关闭期间不会调用本地小模型增强。"
+                ),
+                "savings_tokens": None,
+                "savings_cost_estimate": None,
+                "evidence": {"capture_enabled": False},
+            }
+        )
     if monitor.get("degraded"):
         findings.append(
             {
@@ -232,4 +251,3 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return findings
-

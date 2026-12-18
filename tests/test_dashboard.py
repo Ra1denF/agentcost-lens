@@ -102,6 +102,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("market-research", meta["filters"]["task_ids"])
         self.assertTrue(meta["prices_configured"])
         self.assertFalse(meta["degraded"])
+        self.assertIs(meta["capture_enabled"], True)
 
         status, headers, body = self._get("/api/report")
         self.assertEqual(status, 200)
@@ -150,6 +151,18 @@ class DashboardTests(unittest.TestCase):
         self._get("/api/report?task_id=local-summarize")
         self.assertEqual(self.db.count_requests(), 11)
         self.assertEqual(self.db.path.stat().st_size, before)
+
+    def test_meta_and_report_reflect_paused_capture_switch(self) -> None:
+        self.db.set_capture_enabled(False)
+        status, _, body = self._get("/api/meta")
+        self.assertEqual(status, 200)
+        self.assertIs(json.loads(body)["capture_enabled"], False)
+        status, _, body = self._get("/api/report")
+        self.assertEqual(status, 200)
+        report = json.loads(body)
+        self.assertIs(report["self_monitor"]["capture_enabled"], False)
+        self.assertTrue(any(f["id"] == "capture_paused" for f in report["findings"]))
+        self.assertEqual(report["totals"]["requests"], 11)
 
 
 if __name__ == "__main__":

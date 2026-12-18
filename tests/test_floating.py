@@ -334,6 +334,73 @@ class FloatingModelTests(unittest.TestCase):
             # close() is idempotent and cancels pending timers.
             window.close()
 
+    def test_capture_switch_roundtrips_in_model_and_tk_toggle(self) -> None:
+        model = FloatingModel(self.config)
+        self.assertTrue(model.refresh().capture_enabled)
+        model.set_capture_enabled(False)
+        paused = model.refresh()
+        self.assertFalse(paused.capture_enabled)
+        self.assertEqual(floating_view(paused)["badge"], "已暂停采集")
+        report = build_report(Database(self.db_path), price_table=PRICES)
+        self.assertIs(report["self_monitor"]["capture_enabled"], False)
+        self.assertTrue(any(f["id"] == "capture_paused" for f in report["findings"]))
+        model.set_capture_enabled(True)
+        self.assertTrue(model.refresh().capture_enabled)
+
+        try:
+            window = FloatingWindow(FloatingModel(self.config), interval_seconds=10.0, auto_start=False)
+        except FloatingWindowUnavailable as exc:
+            self.skipTest(f"desktop Tk unavailable: {exc}")
+        try:
+            self.assertTrue(Database(self.db_path).is_capture_enabled())
+            window.root.withdraw()
+            window.start()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and window.vars["cost"].get() == "—":
+                window.root.update()
+                time.sleep(0.01)
+            self.assertTrue(window._capture_enabled)
+            self.assertEqual(window.vars["badge"].get(), "LIVE · 10s")
+
+            window.toggle_capture()  # click equivalent: run the real UI toggle path
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not (
+                not window._toggle_busy
+                and not Database(self.db_path).is_capture_enabled()
+                and window.vars["badge"].get() == "已暂停采集"
+            ):
+                window.root.update()
+                time.sleep(0.01)
+            self.assertFalse(window._capture_enabled)
+            self.assertFalse(window._toggle_busy)
+            self.assertFalse(Database(self.db_path).is_capture_enabled())
+            self.assertEqual(window.vars["badge"].get(), "已暂停采集")
+            # Historical metrics remain readable while capture is paused.
+            self.assertEqual(window.vars["cost"].get(), "$0.0267")
+
+            window.toggle_capture()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not (
+                not window._toggle_busy
+                and Database(self.db_path).is_capture_enabled()
+                and window.vars["badge"].get().startswith("LIVE")
+            ):
+                window.root.update()
+                time.sleep(0.01)
+            self.assertTrue(window._capture_enabled)
+            self.assertTrue(Database(self.db_path).is_capture_enabled())
+            self.assertTrue(window.vars["badge"].get().startswith("LIVE"))
+            # Let the toggle-triggered background refresh finish before temp-dir
+            # cleanup (Windows cannot remove a SQLite file with an open reader).
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and (window._refreshing or window._toggle_busy):
+                window.root.update()
+                time.sleep(0.01)
+            window.close()
+            time.sleep(0.1)
+        finally:
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

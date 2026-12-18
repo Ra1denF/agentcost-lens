@@ -486,6 +486,8 @@ def enrich_session(
     guard = config.guardrails
     if not manual and not cfg.enabled:
         return {"status": "skipped", "reason": "disabled"}
+    if not db.is_capture_enabled():
+        return {"status": "skipped", "reason": "capture_disabled"}
     model = clean_id(cfg.model, "", max_len=200)
     if not model:
         return {"status": "skipped", "reason": "no_model_configured"}
@@ -739,6 +741,10 @@ class EnrichmentService:
                 self._queue.task_done()
                 break
             try:
+                if not self.db.is_capture_enabled():
+                    with self._lock:
+                        self._stats["skipped"] += 1
+                    continue
                 try:
                     sampled = should_sample(
                         session_id,

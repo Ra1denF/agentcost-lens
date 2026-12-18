@@ -121,6 +121,10 @@ class Collector:
         self.price_table = price_table if price_table is not None else PriceTable(source="no-prices")
         self.tokenizer = tokenizer or get_tokenizer()
         self._enricher = enricher
+        try:
+            self._capture_enabled = bool(self.db.is_capture_enabled())
+        except Exception:
+            self._capture_enabled = True
         self._key = self.db.fingerprint_key()
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue(
             maxsize=config.guardrails.max_queue_size
@@ -139,6 +143,7 @@ class Collector:
             "overhead_latency_ms": 0.0,
             "worker_busy_ms": 0.0,
             "hook_calls": 0,
+            "skipped_disabled": 0,
             "last_worker_error": None,
         }
         self._last_request_id: str | None = None
@@ -165,6 +170,20 @@ class Collector:
             result["inflight"] = self._inflight
             result["closed"] = self._closed
             return result
+
+    def sync_switch(self) -> bool:
+        """Re-read the persisted live-capture switch (background polls call this).
+
+        Hooks themselves only read the in-memory boolean, so toggling the switch
+        never adds SQLite I/O to the host LLM request path.
+        """
+
+        try:
+            enabled = bool(self.db.is_capture_enabled())
+        except Exception:
+            return bool(self._capture_enabled)
+        self._capture_enabled = enabled
+        return enabled
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait up to ``timeout`` seconds for queued writes to finish."""
@@ -231,7 +250,12 @@ class Collector:
             return False
 
     def _worker_loop(self) -> None:
+        last_switch_check = time.monotonic()
         while True:
+            now = time.monotonic()
+            if now - last_switch_check >= 0.25:
+                self.sync_switch()
+                last_switch_check = now
             if self._stop_event.is_set() and self._queue.empty():
                 break
             try:
@@ -327,6 +351,8 @@ class Collector:
                 "degrade_reason": state.get("reason"),
                 "degrade_metric": state.get("metric"),
                 "hook_calls": hook_calls,
+                "skipped_disabled": int(self._stats.get("skipped_disabled", 0)),
+                "capture_enabled": bool(self._capture_enabled),
                 "worker_busy_ms": round(worker_busy_ms, 3),
                 "latency_scope": "cumulative foreground hook time (blocking); background writes excluded",
                 "token_scope": "optional local enrichment tokens only; API token overhead is always 0",
@@ -342,12 +368,20 @@ class Collector:
         *,
         request_id: str | None = None,
     ) -> str | None:
-        """Start tracking an LLM call. Returns a request id, or ``None`` on a drop."""
+        """Start tracking an LLM call. Returns a request id, or ``None`` on a drop.
+
+        When the master capture switch is off, new requests are skipped (counted
+        in ``skipped_disabled``) and the host call continues untouched.
+        """
 
         if not self._open():
             return None
         started = time.perf_counter()
         try:
+            if not self._capture_enabled:
+                with self._lock:
+                    self._stats["skipped_disabled"] += 1
+                return None
             req = coerce_request(request)
             rid = request_id or req.request_id
             analysis = analyze_request(

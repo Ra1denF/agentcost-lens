@@ -411,6 +411,7 @@ def build_report(
         "degrade_metric": degrade.get("metric"),
         "degrade_at": degrade.get("at"),
         "mode": "degraded-rule-only" if degrade.get("degraded") else ("rules-only" if token_total == 0 else "rules-plus-local-enrichment"),
+        "capture_enabled": db.is_capture_enabled(),
         "api_token_overhead": 0,
         "latency_scope": "cumulative foreground hook time; background SQLite writes excluded",
         "token_scope": "optional local model enrichment tokens only; host API traffic is never modified",

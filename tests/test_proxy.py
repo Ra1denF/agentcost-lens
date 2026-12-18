@@ -254,8 +254,8 @@ class ProxyTests(unittest.TestCase):
         col = collector or self.collector
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            col.flush(0.2)
-            if col.pending_count == 0 and col.queue_depth == 0 and database.count_requests() >= count:
+            flushed = col.flush(0.2)
+            if flushed and col.pending_count == 0 and col.queue_depth == 0 and database.count_requests() >= count:
                 return
             time.sleep(0.01)
         self.fail(
