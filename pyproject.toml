@@ -21,6 +21,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/Ra1denF/agentcost-lens"
+Repository = "https://github.com/Ra1denF/agentcost-lens"
+Issues = "https://github.com/Ra1denF/agentcost-lens/issues"
+
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",

@@ -44,6 +44,13 @@ AgentCost Lens 回答三个具体问题：
 
 ## 快速开始
 
+GitHub 仓库：<https://github.com/Ra1denF/agentcost-lens>。首次获取源码：
+
+```powershell
+git clone https://github.com/Ra1denF/agentcost-lens.git
+cd agentcost-lens
+```
+
 ### 方式 A：零安装源码模式（本仓库已按此方式验证）
 
 只需要 Python 3.11+，没有网络也能运行：
