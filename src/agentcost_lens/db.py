@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   metadata_json TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS session_titles (
+  session_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS requests (
   request_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -941,15 +947,60 @@ class Database:
     def get_session_choices(self) -> list[dict[str, Any]]:
         """Read-only session picker data: newest conversation first."""
 
-        with self._connection() as conn:
-            rows = conn.execute(
-                "SELECT session_id, COUNT(*) AS requests, "
-                "MIN(timestamp) AS first_at, MAX(timestamp) AS last_at, "
-                "COALESCE(SUM(CASE WHEN estimated_cost IS NULL THEN 0 ELSE estimated_cost END), 0) AS estimated_cost, "
-                "SUM(CASE WHEN estimated_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_requests "
-                "FROM requests GROUP BY session_id ORDER BY MAX(timestamp) DESC, session_id"
-            ).fetchall()
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT r.session_id, COUNT(*) AS requests, "
+                    "MIN(r.timestamp) AS first_at, MAX(r.timestamp) AS last_at, "
+                    "COALESCE(SUM(CASE WHEN r.estimated_cost IS NULL THEN 0 ELSE r.estimated_cost END), 0) AS estimated_cost, "
+                    "SUM(CASE WHEN r.estimated_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_requests, "
+                    "COALESCE(t.title, '') AS title "
+                    "FROM requests r LEFT JOIN session_titles t ON t.session_id=r.session_id "
+                    "GROUP BY r.session_id ORDER BY MAX(r.timestamp) DESC, r.session_id"
+                ).fetchall()
+        except sqlite3.OperationalError:
+            # Older databases may not have the optional title table until the
+            # DSH importer next initializes/updates the schema.
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT session_id, COUNT(*) AS requests, "
+                    "MIN(timestamp) AS first_at, MAX(timestamp) AS last_at, "
+                    "COALESCE(SUM(CASE WHEN estimated_cost IS NULL THEN 0 ELSE estimated_cost END), 0) AS estimated_cost, "
+                    "SUM(CASE WHEN estimated_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_requests "
+                    "FROM requests GROUP BY session_id ORDER BY MAX(timestamp) DESC, session_id"
+                ).fetchall()
         return [dict(row) for row in rows]
+
+    def set_session_titles(self, titles: Mapping[str, str]) -> int:
+        """Persist display titles from DSH session/title events (local metadata only)."""
+
+        cleaned: list[tuple[str, str, str]] = []
+        stamp = now_iso()
+        for session_id, title in titles.items():
+            sid = str(session_id or "").strip()
+            value = " ".join(str(title or "").split())[:300]
+            if sid and value:
+                cleaned.append((sid, value, stamp))
+        if not cleaned:
+            return 0
+        with self._connection() as conn:
+            conn.executemany(
+                "INSERT INTO session_titles(session_id, title, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, updated_at=excluded.updated_at",
+                cleaned,
+            )
+            conn.commit()
+        return len(cleaned)
+
+    def get_session_titles(self) -> dict[str, str]:
+        """Return stored session_id -> display title; empty when unavailable."""
+
+        try:
+            with self._connection() as conn:
+                rows = conn.execute("SELECT session_id, title FROM session_titles").fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {str(row["session_id"]): str(row["title"]) for row in rows if row["title"]}
 
     def count_requests(self) -> int:
         with self._connection() as conn:

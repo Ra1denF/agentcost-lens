@@ -70,7 +70,9 @@ def _acquire_watch_mutex(db_path: Path, session: str | None) -> bool:
         return True
 
 
-def run_bridge(node: str, session: str | None, dsh_home: str | None) -> tuple[list[dict], dict]:
+def run_bridge(
+    node: str, session: str | None, dsh_home: str | None
+) -> tuple[list[dict], dict, dict[str, str]]:
     command = [node, str(ROOT / "scripts" / "dsh_usage_bridge.mjs")]
     if session:
         command += ["--session", session]
@@ -93,11 +95,16 @@ def run_bridge(node: str, session: str | None, dsh_home: str | None) -> tuple[li
         raise RuntimeError((proc.stderr or proc.stdout or f"node exited {proc.returncode}").strip()[:500])
     data = json.loads(proc.stdout)
     if isinstance(data, list):  # bridge v1 compatibility: usage only, no tool sets
-        return data, {}
+        return data, {}, {}
     if not isinstance(data, dict) or not isinstance(data.get("records"), list):
-        raise RuntimeError("DSH bridge did not return {records, tool_sets}")
+        raise RuntimeError("DSH bridge did not return {records, tool_sets, session_titles}")
     tool_sets = data.get("tool_sets")
-    return data["records"], tool_sets if isinstance(tool_sets, dict) else {}
+    titles = data.get("session_titles")
+    return (
+        data["records"],
+        tool_sets if isinstance(tool_sets, dict) else {},
+        titles if isinstance(titles, dict) else {},
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,8 +166,9 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(args.watch)
                 continue
             try:
-                items, tool_sets = run_bridge(args.node, args.session, args.dsh_home)
+                items, tool_sets, session_titles = run_bridge(args.node, args.session, args.dsh_home)
                 stats = import_dsh_metadata(db, items, session_id=args.session, tool_sets=tool_sets)
+                db.set_session_titles(session_titles)
                 count, total_cost = scope_cost_cny(db, session_id=args.session)
             except Exception as exc:
                 print(f"DSH usage 同步失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

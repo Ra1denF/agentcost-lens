@@ -39,7 +39,7 @@ AgentCost Lens 回答三个具体问题：
 | 预算与费用提醒 | 每日 / 月度预算（数据库全部记录，本机本地日 / 月）；HUD 费用下预算行点击设置；达到 80% 黄色提醒、超过 100% 红色超支并显示超支金额；最小化胶囊状态点同步变色；`agentcost budget --daily/--monthly/--clear`；`budget_alert` 规则发现；仅提醒不拦截调用 |
 | 子代理费用汇总 | DSH 子会话的 `parentSession` / `origin` / `delegationDepth` 进入记录元数据；会话筛选自动递归包含所有子代理，报告 `session_scope` 分离 lead 与 subagent 请求数 / 费用；HUD 显示“含 N 子代理”并把子代理费用计入总额；`build_comparison` 同样包含 |
 | 优化前后对照 + 工具排行榜 | HUD“工具榜”按钮以整齐表格列出当前筛选未用 Schema 最多 Top 15 工具（注入/调用/未用 Token/未用率/缓存结构参考可省/未计缓存上限）并附公式说明；`agentcost compare --before SESSION --after SESSION` 对比请求数、总费用、每请求费用、输入输出、缓存命中、每请求 Schema/未用、浪费率、参考可省与未定价请求；支持 `--json` |
-| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](../examples/session.jsonl)、[examples/app_logs.sqlite3](../examples/app_logs.sqlite3)、[examples/prices.toml](../examples/prices.toml)、[examples/config.toml](../examples/config.toml)、119 个自动化测试 |
+| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](../examples/session.jsonl)、[examples/app_logs.sqlite3](../examples/app_logs.sqlite3)、[examples/prices.toml](../examples/prices.toml)、[examples/config.toml](../examples/config.toml)、120 个自动化测试 |
 | 估算准确率核验 | 用本地真实 32K BPE 参考量化并校准出 `heuristic-v2`；默认实现相对参考的 Schema 加权偏差约 +4.6%，详细边界见 [估算准确率核验](#估算准确率核验v030) 与 [核验报告](accuracy-report.md) |
 
 技术栈说明：原建议中的 Typer/Rich、FastAPI 并非硬性要求。为了让 MVP 真正轻量、可完全离线运行，本项目只用 Python 标准库实现了 CLI（`argparse`）、本地 Web Dashboard（`http.server` + 内嵌 HTML/CSS/JS）和本地模型 HTTP 客户端；SQLite 也是标准库自带。保持模块边界清晰，后续可直接在 TypeScript/IDE 插件中复用 HTTP API 与报告 JSON。
@@ -450,7 +450,7 @@ python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices exam
 
 - 顶部：品牌与实时状态徽标（正常 `LIVE · 10s`；暂停采集时 `已暂停采集`；降级时 `已降级 · 纯规则`；刷新失败时 `同步异常`）、**“采集”开关**（绿色 / 圆钮在右 = 开启；灰色 / 圆钮在左 = 暂停）、`刷新` 按钮、`×` 关闭按钮；
 - 顶部新增 **`–` 最小化按钮**：点击后隐藏大窗，按窗口当前所在位置自动吸附到最近的**屏幕工作区边角**（Windows 会避让任务栏）。最小化后只显示一个小费用胶囊（状态点 + 当前范围费用，如 `● ¥19.22 ▸`）；鼠标移上去后展开为一条小横条，显示 `AgentCost Lens`、费用、缓存命中率、未用 Schema 比例与请求数及“展开 ▸”。鼠标移出后自动收回到胶囊；点击胶囊或横条可恢复完整窗口（仍吸附在原边角附近）。窗口处于最小化时每 10 秒刷新照常更新费用与摘要。
-- 费用行右侧：**“总览”开关**、**“工具榜”**（当前筛选未用 Schema 最多的 Top 15 工具表格）与 **“切换会话”** 按钮。点击“总览”开关会打开 HUD 内的“总数据总览”窗口：顶部是全部会话的费用、缓存命中率、工具 Schema 占比和上下文浪费率卡片，下方是按 session 分列的大表（排名、会话、请求数、总输入 / 输出 Token、估算费用、缓存命中率、Schema 占比、未用/注入、未用 Token）。窗口的数据来自数据库全部记录，不跟随 HUD 当前会话筛选；窗口内另有一个“浏览器打开完整 Dashboard”按钮，点击后才启动本地只读 Dashboard 服务并尝试用浏览器打开完整 Dashboard 页面（KPI、规则发现、上下文构成和明细表），地址同时复制到剪贴板。关闭总览窗口或 HUD 会停止该服务。点击“切换会话”弹出当前数据库里的会话列表（按最近活动倒序，显示 `session id 简称 · 请求数 · 费用`，最多展示最近 40 个；当前项带 `●`），另含“全部会话”。选中后立即只统计该工作区会话及其子代理，再点“全部会话”可恢复。选择结果写入 `hud-launch.json` 的 `session_id`，下次从桌面快捷方式打开仍保持；DSH 实时同步目标由独立的 `sync_session_id` 保持，不会因为查看历史会话而停止当前任务采集。
+- 费用行右侧：**“总览”开关**、**“工具榜”**（当前筛选未用 Schema 最多的 Top 15 工具表格）与 **“切换会话”** 按钮。点击“总览”开关会打开 HUD 内的“总数据总览”窗口：顶部是全部会话的费用、缓存命中率、工具 Schema 占比和上下文浪费率卡片，下方是按 session 分列的大表（排名、会话、请求数、总输入 / 输出 Token、估算费用、缓存命中率、Schema 占比、未用/注入、未用 Token）。窗口的数据来自数据库全部记录，不跟随 HUD 当前会话筛选；窗口内另有一个“浏览器打开完整 Dashboard”按钮，点击后才启动本地只读 Dashboard 服务并尝试用浏览器打开完整 Dashboard 页面（KPI、规则发现、上下文构成和明细表），地址同时复制到剪贴板。关闭总览窗口或 HUD 会停止该服务。点击“切换会话”弹出当前数据库里的会话列表（按最近活动倒序，优先显示来自 DSH `session/title` 事件的工作区会话标题，并显示 `请求数 · 费用`，最多展示最近 40 个；当前项带 `●`），另含“全部会话”。标题可能由首个提示截断或由 DSH 生成，仅保存在本地 `session_titles` 表用于识别；缺失时回退到短会话 ID。HUD 顶部范围文字和总览表也优先显示标题。选中后立即只统计该工作区会话及其子代理，再点“全部会话”可恢复。选择结果写入 `hud-launch.json` 的 `session_id`，下次从桌面快捷方式打开仍保持；DSH 实时同步目标由独立的 `sync_session_id` 保持，不会因为查看历史会话而停止当前任务采集。
 - 费用下方新增 **预算提醒行**：无预算时显示“预算未设置 · 今日 … · 本月 … · 点此设置”；点击打开每日 / 月度预算设置框（也可清除）。有预算时显示限额、已用与比例，达到 80% 变琥珀色、超过 100% 变红色并显示超支金额；最小化胶囊状态点 / 摘要同步提示。预算按数据库全部记录计算，不受会话选择影响，只提醒不限制调用。
 - 金额显示统一保留 **两位小数**（CNY 与 Dashboard / CLI 中的人类可读金额；USD 示例为保留小额可读性仍采用自适应精度）；数据库、JSON、CSV 中的费用仍保留完整精度，不做提前舍入。
 - 估算费用主数字与“已定价 x/y · 估算费用，不是账单”，缺 usage 时显示估算请求数；未定价模型显示 `—` 而不是 $0；
@@ -723,7 +723,7 @@ SQLite 使用 WAL 与 `busy_timeout=10000`；采集热路径仅在后台线程�
 完整报告、样本说明与字段级结果见 [docs/accuracy-report.md](accuracy-report.md)。核验使用本地真实 BPE tokenizer 作为参考；**该参考不是 OpenAI 的 cl100k/o200k，也不是供应商账单**，结果不能无条件外推到其他模型。
 
 - **参考**：本机开发工具扩展附带的 32K 字节级 BPE `tokenizer.json`（`vocab=32000`、`merges=31757`，DeepSeek-Coder 家族），SHA-256 `ef48ebdc…b02ce141`。它不打包进 AgentCost Lens，核验脚本需显式指定或在本机自动发现。
-- **已确认**：受支持形状的 usage 归一化与费用公式是确定性的；119 个自动化测试通过。此报告的历史结论针对本地 32K BPE 参考；真实 DSH usage 模式、88 个 DSH 工具 Schema 的二次对照与 DSH usage-ledger 的逐日对齐见 [DSH 真实 usage 模式](dsh-real-mode.md)。**没有真实供应商发票可对账**，所以真实金额准确率仍不能确认。
+- **已确认**：受支持形状的 usage 归一化与费用公式是确定性的；120 个自动化测试通过。此报告的历史结论针对本地 32K BPE 参考；真实 DSH usage 模式、88 个 DSH 工具 Schema 的二次对照与 DSH usage-ledger 的逐日对齐见 [DSH 真实 usage 模式](dsh-real-mode.md)。**没有真实供应商发票可对账**，所以真实金额准确率仍不能确认。
 - **发现并修复**：旧版默认 `heuristic-v1` 在参考上把英文高估约 42%、工具 Schema 高估约 75%；这使 Schema 占比与未使用浪费显著偏高。v0.3.0 默认切换为校准后的 `heuristic-v2`，并保留 `AGENTCOST_LENS_TOKENIZER=heuristic-v1` 仅用于复现旧结果。
 
 | 样本类别 | 样本数 | v1 加权偏差 | v2 加权偏差 | v2 WAPE | v2 单样本 APE 范围 |
@@ -764,7 +764,7 @@ $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 ```
 
-当前共 **119 个测试**（约 35–40 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游、假本地模型服务器和真实 Tk 事件循环，不向真实 API 发送请求。
+当前共 **120 个测试**（约 35–40 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游、假本地模型服务器和真实 Tk 事件循环，不向真实 API 发送请求。
 
 | 测试文件 | 重点覆盖 |
 |---|---|
@@ -865,7 +865,7 @@ agentcost-lens/
 ├─ docs/guide.md                              本文：完整使用与口径说明（从首页 README 迁出）
 ├─ docs/accuracy-report.md                    完整准确率核验报告、方法与限制
 ├─ docs/dsh-real-mode.md                      DSH 真实 usage 模式方法、实测核对、隐私与边界
-└─ tests/                                     12 个 unittest 文件，共 119 个测试
+└─ tests/                                     12 个 unittest 文件，共 120 个测试
 ```
 
 ---

@@ -19,6 +19,7 @@ from agentcost_lens.floating import (
     FloatingSnapshot,
     FloatingWindow,
     FloatingWindowUnavailable,
+    _session_menu_label,
     floating_scope_label,
     floating_view,
     format_cost,
@@ -470,6 +471,30 @@ class FloatingModelTests(unittest.TestCase):
         finally:
             window.close()
             time.sleep(0.1)
+
+    def test_session_titles_drive_picker_and_hud_scope_label(self) -> None:
+        target = "sess-research-0412"
+        title = "研究成本趋势"
+        self.db.set_session_titles({target: title, "sess-refactor-0412": "重构方案"})
+        self.assertEqual(self.db.get_session_titles()[target], title)
+        model = FloatingModel(self.config, session_id=target)
+        choices = model.session_choices()
+        by_session = {item["session_id"]: item for item in choices}
+        self.assertEqual(by_session[target]["title"], title)
+        snapshot = model.refresh()
+        self.assertEqual(snapshot.session_title, title)
+        view = floating_view(snapshot)
+        self.assertIn(title, view["cost_label"])
+        self.assertNotIn("sess-research-0412", view["cost_label"])
+        label = _session_menu_label(by_session[target], target, "USD")
+        self.assertIn("● " + title, label)
+        self.assertIn("4 次", label)
+        self.assertNotIn("sess-research-0412", label)
+        fallback = _session_menu_label(
+            {"session_id": "sess-report-0412", "requests": 1, "estimated_cost": 0.01}, None, "USD"
+        )
+        self.assertIn("sess-report-0412", fallback)
+        self.assertIn("标题", floating_scope_label("s1", session_title="标题"))
 
     def test_minimize_docks_to_corner_and_hover_expands_compact_bar(self) -> None:
         try:

@@ -2,7 +2,7 @@
 
 **本地优先的 Agent Token 成本与上下文浪费观察工具（早期原型）**
 
-> v0.12.1 · Python 3.11+ · MIT
+> v0.13.0 · Python 3.11+ · MIT
 >
 > 主要在当前 Windows 11 + DeepSeek Harness（DSH）环境自用验证。其他 Agent 框架、操作系统、供应商计费口径和真实账单尚未充分验证。这里的金额与归因是本地观测/估算，不是供应商官方结论。
 
@@ -18,6 +18,7 @@ AgentCost Lens 通过旁路采集或导入，将请求用量、模型、会话�
 - **报告与 Dashboard**：CLI、Markdown、JSON、CSV，以及只读的本地 Web Dashboard；按会话、任务、模型、工具和请求明细汇总。
 - **DSH usage 模式**：从本机 DSH 会话日志读取 usage、按 DeepSeek CNY 峰谷规则估算费用，并分析工具 Schema 注入与未用情况。曾与本机 `usage-ledger` 做有限时点对照，但这不等于官方账单验证。
 - **桌面 HUD**：置顶、默认每 10 秒刷新，可切换会话、查看工具榜、设置日/月预算提醒和查看成本对比。支持最小化后在鼠标悬停时展开小条。
+- **会话标题**：从 DSH 工作区的 `session/title` 事件读取会话标题；切换会话菜单、HUD 顶部范围文字和“总数据总览”大表优先显示标题，只有标题缺失时才回退到短会话 ID。标题可能由首个提示截断或由 DSH 生成，会保存在本地 `session_titles` 表用于识别；不保存完整提示。
 - **总览窗口开关**：在 HUD 费用行点击“总览”，会直接打开 HUD 内的“总数据总览”窗口，显示全部会话的汇总卡片与按会话明细大表（不跟随 HUD 的当前会话筛选）。窗口内另有“浏览器打开完整 Dashboard”按钮：启动本地只读 Dashboard 服务并尝试在浏览器打开；无论是否成功，地址都会复制到剪贴板。关闭总览窗口或 HUD 会停止该服务。
 - **费用与预算**：人类可读金额保留两位小数；数据库、JSON、CSV 保存完整精度。预算和提醒仅基于本地估算，不会限制或中断供应商调用。
 
@@ -39,7 +40,7 @@ Bash / macOS / Linux 下可把环境变量写为一行：`PYTHONPATH=src python3
 
 ## 验证状态（请保守解读）
 
-- 本机有 **119 个自动化测试通过**（Windows 11、Python 3.11）；多数测试使用合成/模拟数据、临时 SQLite 和本地 loopback 服务，不代表独立安全审计或生产环境验证。
+- 本机有 **120 个自动化测试通过**（Windows 11、Python 3.11）；多数测试使用合成/模拟数据、临时 SQLite 和本地 loopback 服务，不代表独立安全审计或生产环境验证。
 - DSH 的金额、工具 Schema 和 HUD 数值只在本机历史样本上核对过；DSH 版本、价格表、tokenizer 或使用方式变化后需要重新核对。库内缓存、上下文分类和费用仍可能不完整或有偏差。
 - 工具 Schema 的 `heuristic-v2` 只对照过本地 32K BPE 参考语料；对供应商官方 tokenizer 和其他模型的表现未验证。“参考可省 / 未计缓存上限”都是带假设的估算，未做实际移除工具 Schema 的 A/B 验证，不能当作可保证的节省。
 - 子代理汇总目前只有合成 `lead → child → grandchild` 测试，本地历史中尚未观察到真实子代理会话。
@@ -59,7 +60,7 @@ Bash / macOS / Linux 下可把环境变量写为一行：`PYTHONPATH=src python3
 ```text
 src/agentcost_lens/   CLI、导入器、报告、Dashboard、HUD 与 DSH 适配
 scripts/              DSH usage bridge、导入/同步及桌面启动脚本
-tests/                119 个 unittest（合成/模拟数据为主）
+tests/                120 个 unittest（合成/模拟数据为主）
 docs/                 详细说明、真实模式笔记、核验报告与截图
 examples/             合成日志、示例价格与配置
 ```

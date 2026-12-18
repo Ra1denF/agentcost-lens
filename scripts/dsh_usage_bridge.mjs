@@ -76,6 +76,7 @@ const wantedSession = args.session || null;
 const sessionsRoot = path.join(dshHome, 'sessions');
 const records = [];
 const toolSets = new Map();
+const sessionTitles = new Map();
 let files = 0;
 let usedFiles = 0;
 
@@ -96,12 +97,18 @@ if (fs.existsSync(sessionsRoot)) {
       let route = null;
       let currentToolSetId = null;
       let used = false;
+      let sessionTitle = null;
       for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         let event;
         try { event = JSON.parse(line); } catch { continue; }
         if (event.type === 'session') { session = event; continue; }
         if (!event.data || typeof event.data !== 'object') continue;
+        if (event.type === 'session/title') {
+          const title = event.data.title;
+          if (typeof title === 'string' && title.trim()) sessionTitle = title.trim();
+          continue;
+        }
         if (event.type === 'request/header') {
           const config = event.data.header && event.data.header.config;
           if (config && config.provider) route = { provider: config.provider, model: config.model || '' };
@@ -159,12 +166,19 @@ if (fs.existsSync(sessionsRoot)) {
           used = true;
         }
       }
+      const finalSessionId = (session && session.id) || sessionDir;
+      if (sessionTitle && finalSessionId) sessionTitles.set(finalSessionId, sessionTitle);
       if (used) usedFiles += 1;
     }
   }
 }
 
-const payload = JSON.stringify({ version: 2, records, tool_sets: Object.fromEntries(toolSets) });
+const payload = JSON.stringify({
+  version: 2,
+  records,
+  tool_sets: Object.fromEntries(toolSets),
+  session_titles: Object.fromEntries(sessionTitles),
+});
 if (args.out) fs.writeFileSync(args.out, payload, 'utf8');
 else process.stdout.write(payload);
 console.error(JSON.stringify({ files, usedFiles, records: records.length, toolSets: toolSets.size }));

@@ -111,7 +111,7 @@ py -3.11 -m agentcost_lens floating --db .agentcost-out\real\dsh.sqlite3 --price
 
 **重启电脑 / DSH 后**：后台进程不会自动恢复。双击桌面“打开 AgentCost Lens 窗口”快捷方式即可——它会通过 [scripts/open_hud.pyw](../scripts/open_hud.pyw) 重新启动 HUD，并自动在后台启动当前会话的 5 秒同步 watcher（Windows 命名互斥量防止重复启动）。如果 `.agentcost-out/real/dsh.sqlite3` 丢失，快捷方式会先从本地 DSH 会话日志恢复导入再打开；旧账本不会因重启丢失。同步日志在 `.agentcost-out/real/sync.log`。
 
-**选择工作区对话窗口**：悬浮窗费用行右侧有“切换会话”按钮，弹出当前数据库的 DSH 会话列表（按最近活动倒序，显示请求数与该会话累计费用，当前项带 ●），另有“全部会话”。选中后立即切换统计范围并刷新；选择写入 `.agentcost-out/real/hud-launch.json` 的 `session_id`，下次从快捷方式打开仍保持。`sync_session_id` 独立记录实时同步目标，因此查看历史会话不会停止当前会话的 usage 同步（两者分开持久化；由 watcher 自动写入/保留）。
+**选择工作区对话窗口**：悬浮窗费用行右侧有“切换会话”按钮，弹出当前数据库的 DSH 会话列表（按最近活动倒序，优先显示工作区会话标题，并显示请求数与该会话累计费用，当前项带 ●），另有“全部会话”。标题来自 DSH 会话日志的 `session/title` 事件（最后一个标题为准，通过 bridge 的 `session_titles` 输出并幂等写入本地 `session_titles` 表）；标题可能由首个提示截断或由 DSH 生成，不保存完整提示。标题缺失时回退到短会话 ID。选中后立即切换统计范围并刷新，HUD 顶部范围文字和“总数据总览”大表也优先显示标题；选择写入 `.agentcost-out/real/hud-launch.json` 的 `session_id`，下次从快捷方式打开仍保持。`sync_session_id` 独立记录实时同步目标，因此查看历史会话不会停止当前会话的 usage 同步（两者分开持久化；由 watcher 自动写入/保留）。
 
 **最小化到屏幕边角**：标题栏 `–` 按钮会按当前窗口位置把 HUD 吸附到最近的屏幕工作区边角（避让任务栏），隐藏大窗，只保留费用胶囊；鼠标移入胶囊后自动展开为一条小横条（费用、缓存命中、未用 Schema、请求数、“展开 ▸”），鼠标移出收回，点击胶囊/小条恢复完整窗口。最小化期间刷新和同步继续；小条上的估算同样不是账单。
 

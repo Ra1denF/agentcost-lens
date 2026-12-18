@@ -134,14 +134,32 @@ def _shorten(text: str, limit: int) -> str:
     return text[: max(limit - 1, 0)] + "…"
 
 
+def _session_menu_label(item: Mapping[str, Any], current: str | None, currency: str) -> str:
+    """Menu label: workspace title first, opaque session id only as fallback."""
+
+    sid = str(item.get("session_id") or "")
+    title = str(item.get("title") or "").strip()
+    name = _shorten(title, 30) if title else _shorten(sid, 30)
+    label = ("● " if sid == current else "　 ") + name
+    label += f"  ·  {int(item.get('requests') or 0)} 次"
+    cost = item.get("estimated_cost")
+    if cost is not None:
+        label += " · " + format_cost(cost, currency)
+    if int(item.get("unpriced_requests") or 0) > 0:
+        label += " · 部分未定价"
+    return label
+
+
 def floating_scope_label(
     session_id: str | None = None,
     task_id: str | None = None,
     model: str | None = None,
+    session_title: str | None = None,
 ) -> str:
     parts: list[str] = []
     if session_id:
-        parts.append("会话 " + _shorten(session_id, 18))
+        title = (session_title or "").strip()
+        parts.append("会话 " + (_shorten(title, 24) if title else _shorten(session_id, 18)))
     if task_id:
         parts.append("任务 " + _shorten(task_id, 14))
     if model:
@@ -186,6 +204,7 @@ class FloatingSnapshot:
     capture_enabled: bool = True
     generated_at: str = ""
     session_id: str | None = None
+    session_title: str | None = None
     task_id: str | None = None
     model: str | None = None
     subagent_session_count: int = 0
@@ -259,6 +278,7 @@ def load_floating_snapshot(
     session_id: str | None = None,
     task_id: str | None = None,
     model: str | None = None,
+    session_title: str | None = None,
 ) -> FloatingSnapshot:
     """Read fresh metadata from disk. Safe to call on every refresh tick."""
 
@@ -276,6 +296,7 @@ def load_floating_snapshot(
             generated_at=now_iso(),
             currency=prices.currency,
             session_id=session_id,
+            session_title=session_title,
             task_id=task_id,
             model=model,
         )
@@ -288,7 +309,8 @@ def load_floating_snapshot(
         price_table=prices,
         tokenizer_name=get_tokenizer().name,
     )
-    return FloatingSnapshot.from_report(report)
+    snapshot = FloatingSnapshot.from_report(report)
+    return replace(snapshot, session_title=session_title) if session_title else snapshot
 
 
 class FloatingModel:
@@ -323,13 +345,33 @@ class FloatingModel:
                     session_id=self.session_id,
                     task_id=self.task_id,
                     model=self.model,
+                    session_title=self.session_title(self.session_id) if self.session_id else None,
                 )
         except Exception as exc:
             self.last_error = str(exc).strip() or type(exc).__name__
             raise
         self.last_success = snapshot
         self.last_error = None
+        if self.session_id and not snapshot.session_title:
+            title = self.session_title(self.session_id)
+            if title:
+                snapshot = replace(snapshot, session_title=title)
+                self.last_success = snapshot
         return snapshot
+
+    def session_title_map(self) -> dict[str, str]:
+        db_path = Path(self.config.db_path)
+        if not db_path.exists():
+            return {}
+        try:
+            return Database(db_path, initialize=False).get_session_titles()
+        except Exception:
+            return {}
+
+    def session_title(self, session_id: str | None) -> str | None:
+        if not session_id:
+            return None
+        return self.session_title_map().get(session_id)
 
     def overview_report(self) -> dict[str, Any] | None:
         """Read an unfiltered report for the HUD's all-sessions overview window."""
@@ -418,7 +460,9 @@ def floating_view(
     interval = validate_refresh_interval(interval_seconds)
     interval_text = _format_interval(interval)
     currency = snapshot.currency
-    scope = floating_scope_label(snapshot.session_id, snapshot.task_id, snapshot.model)
+    scope = floating_scope_label(
+        snapshot.session_id, snapshot.task_id, snapshot.model, session_title=snapshot.session_title
+    )
     if snapshot.subagent_session_count > 0:
         scope += f" · 含 {snapshot.subagent_session_count} 子代理"
     view: dict[str, str] = {
@@ -1733,13 +1777,16 @@ class FloatingWindow:
         children = tree.get_children()
         if children:
             tree.delete(*children)
+        titles = self.model.session_title_map()
         for index, row in enumerate(sessions, start=1):
+            session_id = str(row.get("session_id") or "—")
+            session_label = _shorten(titles.get(session_id, ""), 28) if titles.get(session_id) else _shorten(session_id, 28)
             tree.insert(
                 "",
                 "end",
                 values=(
                     index,
-                    _shorten(str(row.get("session_id") or "—"), 28),
+                    session_label,
                     f"{int(row.get('requests', 0)):,}",
                     f"{int(row.get('total_input_tokens', 0)):,}",
                     f"{int(row.get('output_tokens', 0)):,}",
@@ -1893,14 +1940,10 @@ class FloatingWindow:
             sid = str(item.get("session_id") or "")
             if not sid:
                 continue
-            label = ("● " if sid == current else "　 ") + _shorten(sid, 30)
-            label += f"  ·  {int(item.get('requests') or 0)} 次"
-            cost = item.get("estimated_cost")
-            if cost is not None:
-                label += " · " + format_cost(cost, currency)
-            if int(item.get("unpriced_requests") or 0) > 0:
-                label += " · 部分未定价"
-            menu.add_command(label=label, command=lambda value=sid: self.select_session(value))
+            menu.add_command(
+                label=_session_menu_label(item, current, currency),
+                command=lambda value=sid: self.select_session(value),
+            )
         if not choices:
             menu.add_command(label="（暂无会话）", state="disabled")
         elif len(choices) > 40:
@@ -1946,6 +1989,7 @@ class FloatingWindow:
             snapshot.session_id if snapshot is not None else None,
             snapshot.task_id if snapshot is not None else None,
             snapshot.model if snapshot is not None else None,
+            session_title=snapshot.session_title if snapshot is not None else None,
         )
         tk.Label(
             frame,
