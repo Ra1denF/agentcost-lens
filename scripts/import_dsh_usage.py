@@ -30,7 +30,7 @@ from agentcost_lens.db import Database  # noqa: E402
 from agentcost_lens.dsh_usage import import_dsh_metadata, scope_cost_cny  # noqa: E402
 
 
-def run_bridge(node: str, session: str | None, dsh_home: str | None) -> list[dict]:
+def run_bridge(node: str, session: str | None, dsh_home: str | None) -> tuple[list[dict], dict]:
     command = [node, str(ROOT / "scripts" / "dsh_usage_bridge.mjs")]
     if session:
         command += ["--session", session]
@@ -52,9 +52,12 @@ def run_bridge(node: str, session: str | None, dsh_home: str | None) -> list[dic
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or f"node exited {proc.returncode}").strip()[:500])
     data = json.loads(proc.stdout)
-    if not isinstance(data, list):
-        raise RuntimeError("DSH bridge did not return a JSON list")
-    return data
+    if isinstance(data, list):  # bridge v1 compatibility: usage only, no tool sets
+        return data, {}
+    if not isinstance(data, dict) or not isinstance(data.get("records"), list):
+        raise RuntimeError("DSH bridge did not return {records, tool_sets}")
+    tool_sets = data.get("tool_sets")
+    return data["records"], tool_sets if isinstance(tool_sets, dict) else {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,8 +86,8 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(args.watch)
                 continue
             try:
-                items = run_bridge(args.node, args.session, args.dsh_home)
-                stats = import_dsh_metadata(db, items, session_id=args.session)
+                items, tool_sets = run_bridge(args.node, args.session, args.dsh_home)
+                stats = import_dsh_metadata(db, items, session_id=args.session, tool_sets=tool_sets)
                 count, total_cost = scope_cost_cny(db, session_id=args.session)
             except Exception as exc:
                 print(f"DSH usage 同步失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

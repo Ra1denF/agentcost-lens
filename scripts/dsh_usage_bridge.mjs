@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 
 function parseArgs(argv) {
   const result = {};
@@ -74,6 +75,7 @@ const dshHome = args['dsh-home'] || process.env.DSH_HOME || path.join(os.homedir
 const wantedSession = args.session || null;
 const sessionsRoot = path.join(dshHome, 'sessions');
 const records = [];
+const toolSets = new Map();
 let files = 0;
 let usedFiles = 0;
 
@@ -92,6 +94,7 @@ if (fs.existsSync(sessionsRoot)) {
       try { text = decompressSession(file); } catch { continue; }
       let session = null;
       let route = null;
+      let currentToolSetId = null;
       let used = false;
       for (const line of text.split('\n')) {
         if (!line.trim()) continue;
@@ -102,6 +105,15 @@ if (fs.existsSync(sessionsRoot)) {
         if (event.type === 'request/header') {
           const config = event.data.header && event.data.header.config;
           if (config && config.provider) route = { provider: config.provider, model: config.model || '' };
+          const tools = event.data.header && event.data.header.tools;
+          if (Array.isArray(tools)) {
+            const signature = JSON.stringify(tools);
+            const hash = crypto.createHash('sha1').update(signature).digest('hex').slice(0, 16);
+            if (!toolSets.has(hash)) toolSets.set(hash, tools);
+            currentToolSetId = hash;
+          } else {
+            currentToolSetId = null;
+          }
         } else if (event.type === 'request/context') {
           if (event.data.provider) route = { provider: event.data.provider, model: event.data.model || '' };
         } else if (event.type === 'assistant/message') {
@@ -113,6 +125,12 @@ if (fs.existsSync(sessionsRoot)) {
           const sessionId = (session && session.id) || sessionDir;
           const at = Number(event.time || 0);
           if (!Number.isFinite(at) || at <= 0) continue;
+          const content = event.data.message && event.data.message.content;
+          const calledTools = Array.isArray(content)
+            ? content
+                .filter((block) => block && block.type === 'tool-call' && block.name)
+                .map((block) => ({ id: block.id || null, name: String(block.name) }))
+            : [];
           records.push({
             request_id: `dsh:${sessionId}:${event.seq}`,
             seq: event.seq,
@@ -122,6 +140,8 @@ if (fs.existsSync(sessionsRoot)) {
             time_ms: at,
             provider,
             model,
+            tool_set_id: currentToolSetId,
+            called_tools: calledTools,
             usage: {
               inputTokens: Number(usage.inputTokens || 0),
               outputTokens: Number(usage.outputTokens || 0),
@@ -138,7 +158,7 @@ if (fs.existsSync(sessionsRoot)) {
   }
 }
 
-const payload = JSON.stringify(records);
+const payload = JSON.stringify({ version: 2, records, tool_sets: Object.fromEntries(toolSets) });
 if (args.out) fs.writeFileSync(args.out, payload, 'utf8');
 else process.stdout.write(payload);
-console.error(JSON.stringify({ files, usedFiles, records: records.length }));
+console.error(JSON.stringify({ files, usedFiles, records: records.length, toolSets: toolSets.size }));

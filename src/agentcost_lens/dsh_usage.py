@@ -21,10 +21,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from .db import Database
-from .models import RequestRecord, normalize_timestamp
+from .models import (
+    ContextBreakdown,
+    RequestRecord,
+    ToolCall,
+    ToolDefinition,
+    normalize_timestamp,
+)
+from .tokens import TokenCounter, get_tokenizer
 
 
 BEIJING = timezone(timedelta(hours=8))
@@ -97,7 +104,21 @@ def deepseek_cost_cny(usage: Mapping[str, Any], model: str, time_ms: float | int
     return float(spend.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
 
 
-def record_from_dsh_metadata(item: Mapping[str, Any]) -> RequestRecord:
+def deepseek_input_rate_cny(model: str, time_ms: float | int) -> float:
+    """Uncached input rate (CNY per 1M tokens) active for this call."""
+
+    pro = "v4-pro" in model.lower() and float(time_ms) < _V4_PRO_FOLDED_INTO_FLASH
+    price = _PRO if pro else _FLASH
+    column = "peak" if is_deepseek_peak(time_ms) else "off_peak"
+    return float(price["input_miss"][column])
+
+
+def record_from_dsh_metadata(
+    item: Mapping[str, Any],
+    *,
+    tools: Sequence[ToolDefinition] | None = None,
+    tool_calls: Sequence[ToolCall] | None = None,
+) -> RequestRecord:
     """Convert one bridge metadata item into a usage-only Lens record."""
 
     usage = item.get("usage") or {}
@@ -113,6 +134,15 @@ def record_from_dsh_metadata(item: Mapping[str, Any]) -> RequestRecord:
         time_ms = datetime.fromisoformat(str(item.get("timestamp", "")).replace("Z", "+00:00")).timestamp() * 1000
     timestamp = str(item.get("timestamp") or normalize_timestamp(time_ms))
     cost = deepseek_cost_cny(usage, model, time_ms) if provider == "deepseek-official" else None
+    definitions = list(tools or [])
+    calls = list(tool_calls or [])
+    called_names = {call.name for call in calls}
+    schema_total = sum(definition.schema_tokens for definition in definitions)
+    called_schema = sum(definition.schema_tokens for definition in definitions if definition.name in called_names)
+    unused_schema = max(0, schema_total - called_schema)
+    metadata: dict[str, Any] = {"source": "dsh-session-usage"}
+    if cost is not None:
+        metadata["input_rate_per_million"] = deepseek_input_rate_cny(model, time_ms)
     return RequestRecord(
         request_id=str(item["request_id"]),
         session_id=str(item.get("session_id") or "unassigned"),
@@ -125,13 +155,19 @@ def record_from_dsh_metadata(item: Mapping[str, Any]) -> RequestRecord:
         cache_read_tokens=_usage_int(usage, "cacheReadTokens", "cache_read_tokens"),
         cache_write_tokens=_usage_int(usage, "cacheWriteTokens", "cache_write_tokens"),
         reasoning_tokens=_usage_int(usage, "reasoningTokens", "reasoning_tokens"),
+        tool_schema_tokens=schema_total,
+        unused_tool_schema_tokens=unused_schema,
+        called_tool_schema_tokens=called_schema,
+        tools=definitions,
+        tool_calls=calls,
+        context_breakdown=ContextBreakdown(tools=schema_total),
         estimated_cost=cost,
         currency="CNY",
         price_source=PRICE_SOURCE if cost is not None else None,
         is_estimated=False,
         usage_source="dsh:assistant/message.usage",
         status="ok",
-        metadata={"source": "dsh-session-usage", "usage_only": True},
+        metadata=metadata,
     )
 
 
@@ -140,14 +176,56 @@ def import_dsh_metadata(
     items: Iterable[Mapping[str, Any]],
     *,
     session_id: str | None = None,
+    tool_sets: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    tokenizer: TokenCounter | None = None,
 ) -> dict[str, Any]:
-    """Insert only new bridge items; returns counts and accumulated CNY cost."""
+    """Insert only new bridge items; returns counts and accumulated CNY cost.
+
+    ``tool_sets`` contains the tool definitions that were injected for a
+    request. Definitions are tokenized in memory and only per-tool names and
+    token counts are persisted, preserving AgentCost Lens' metadata boundary.
+    """
 
     existing = {record.request_id for record in db.get_records(session_id=session_id)}
+    counter = tokenizer or get_tokenizer()
+    tool_sets = tool_sets or {}
+    definition_cache: dict[str, list[ToolDefinition]] = {}
+
+    def definitions_for(tool_set_id: Any) -> list[ToolDefinition]:
+        key = str(tool_set_id or "")
+        if not key or key not in tool_sets:
+            return []
+        if key not in definition_cache:
+            built: list[ToolDefinition] = []
+            for raw in tool_sets.get(key, []):
+                if not isinstance(raw, Mapping):
+                    continue
+                name = str(raw.get("name") or "").strip()
+                if not name:
+                    continue
+                built.append(ToolDefinition(name=name, schema_tokens=counter.count_json(raw)))
+            definition_cache[key] = built
+        return list(definition_cache[key])
+
     inserted = skipped = 0
     cost = Decimal(0)
     for item in items:
-        record = record_from_dsh_metadata(item)
+        calls: list[ToolCall] = []
+        for index, raw_call in enumerate(item.get("called_tools") or []):
+            if isinstance(raw_call, Mapping):
+                name = str(raw_call.get("name") or "").strip()
+                call_id = str(raw_call.get("id") or f"{item.get('request_id')}:call:{index}")
+            else:
+                name, call_id = str(raw_call or "").strip(), f"{item.get('request_id')}:call:{index}"
+            if name:
+                # A tool-call block is a requested invocation; DSH's tool
+                # result/failure status is not part of this usage-only bridge.
+                calls.append(ToolCall(call_id=call_id, name=name, status="requested"))
+        record = record_from_dsh_metadata(
+            item,
+            tools=definitions_for(item.get("tool_set_id")),
+            tool_calls=calls,
+        )
         if record.request_id in existing:
             skipped += 1
             continue

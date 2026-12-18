@@ -141,6 +141,20 @@ def _add_group(group: dict[str, Any], record: RequestRecord) -> None:
         group["context_total"] += breakdown.total()
 
 
+def _record_input_rate(record: RequestRecord, price_table: PriceTable) -> Decimal | None:
+    """Time-of-day aware input rate for a record, falling back to the price table."""
+
+    raw = (record.metadata or {}).get("input_rate_per_million")
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            rate = Decimal(str(raw))
+        except Exception:
+            rate = None
+        if rate is not None and rate.is_finite() and rate >= 0:
+            return rate
+    return price_table.input_rate(record.model)
+
+
 def _finalize_group(group: dict[str, Any]) -> dict[str, Any]:
     g = dict(group)
     estimated = g.pop("_estimated_cost")
@@ -247,7 +261,7 @@ def _aggregate_records(
         _add_group(tasks.setdefault(record.task_id, _new_group()), record)
         _add_group(models.setdefault(record.model, _new_group()), record)
         cost = Decimal(str(record.estimated_cost)) if record.estimated_cost is not None else Decimal(0)
-        input_rate = price_table.input_rate(record.model)
+        input_rate = _record_input_rate(record, price_table)
         called_names = {call.name for call in record.tool_calls}
         # Error/unanswered calls with no recorded input usage did not consume a
         # prompt; counting their injected schemas as waste would overstate savings.
@@ -350,7 +364,7 @@ def _aggregate_records(
 def _request_detail(record: RequestRecord, price_table: PriceTable) -> dict[str, Any]:
     data = record.to_dict()
     unused = record.unused_tool_schema_tokens
-    rate = price_table.input_rate(record.model)
+    rate = _record_input_rate(record, price_table)
     if unused == 0:
         unused_cost: float | None = 0.0
     elif rate is not None:

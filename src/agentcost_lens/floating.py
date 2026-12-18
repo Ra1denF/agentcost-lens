@@ -370,10 +370,16 @@ def floating_view(
     elif snapshot.unused_tool_schema_tokens <= 0:
         view["savings"] = "未发现未调用工具 Schema 浪费"
     elif snapshot.unused_schema_cost_estimate is not None:
-        view["savings"] = (
-            f"未用 Schema 可节省上限 {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
-            f" · {_format_int(snapshot.unused_tool_schema_tokens)} Token"
-        )
+        if snapshot.unused_schema_cost_estimate > snapshot.estimated_cost > 0:
+            view["savings"] = (
+                f"未用 Schema 未计缓存理论上限 {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
+                f" · {_format_int(snapshot.unused_tool_schema_tokens)} Token"
+            )
+        else:
+            view["savings"] = (
+                f"未用 Schema 可节省上限 {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
+                f" · {_format_int(snapshot.unused_tool_schema_tokens)} Token"
+            )
     else:
         view["savings"] = (
             f"未用 Schema {_format_int(snapshot.unused_tool_schema_tokens)} Token · 模型未定价"
