@@ -201,6 +201,12 @@ class Database:
         try:
             conn.execute("PRAGMA busy_timeout = 10000")
             conn.execute("PRAGMA foreign_keys = ON")
+            # Keep ORDER BY / GROUP BY scratch data in memory. Under hosted
+            # runners (and some restricted Windows sessions) TEMP may point
+            # to a directory the current process cannot write, which surfaces
+            # as SQLite's "unable to open database file" once a query is
+            # large enough to need a temporary index.
+            conn.execute("PRAGMA temp_store = MEMORY")
             yield conn
         finally:
             conn.close()
