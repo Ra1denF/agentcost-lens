@@ -9,6 +9,7 @@ import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Iterable, Mapping, Sequence
 
+from .budget import compute_budget
 from .db import Database
 from .insights import build_findings
 from .models import RequestRecord, now_iso
@@ -450,9 +451,68 @@ def build_report(
     """Aggregate stored metadata into the complete report JSON structure."""
 
     table = price_table or PriceTable(source="no-prices")
-    records = db.get_records(session_id=session_id, task_id=task_id, model=model)
+    all_records = db.get_records()
+    included_sessions: set[str] | None = None
+    if session_id is not None:
+        # A session's stats include its subagent descendants. The relation is
+        # carried by subagent records (metadata.parent_session_id).
+        children: dict[str, set[str]] = {}
+        for record in all_records:
+            parent = (record.metadata or {}).get("parent_session_id")
+            if parent:
+                children.setdefault(str(parent), set()).add(record.session_id)
+        included_sessions = {session_id}
+        stack = [session_id]
+        while stack:
+            current = stack.pop()
+            for child in children.get(current, set()):
+                if child not in included_sessions:
+                    included_sessions.add(child)
+                    stack.append(child)
+        records = [
+            record
+            for record in all_records
+            if record.session_id in included_sessions
+            and (task_id is None or record.task_id == task_id)
+            and (model is None or record.model == model)
+        ]
+    else:
+        records = [
+            record
+            for record in all_records
+            if (task_id is None or record.task_id == task_id)
+            and (model is None or record.model == model)
+        ]
     session_meta = {str(row["session_id"]): row for row in db.get_sessions()}
     aggregation = _aggregate_records(records, table, session_meta)
+    session_scope: dict[str, Any] | None = None
+    if session_id is not None:
+        subagent_ids = {
+            record.session_id
+            for record in records
+            if (record.metadata or {}).get("parent_session_id")
+        }
+        subagent_records = [record for record in records if record.session_id in subagent_ids]
+        lead_records = [record for record in records if record.session_id == session_id]
+
+        def _cost(items: Sequence[RequestRecord]) -> float:
+            total = sum(
+                (Decimal(str(item.estimated_cost)) for item in items if item.estimated_cost is not None),
+                Decimal(0),
+            )
+            return float(total.quantize(_Q12, rounding=ROUND_HALF_UP))
+
+        session_scope = {
+            "requested_session_id": session_id,
+            "included_session_ids": sorted(included_sessions or {session_id}),
+            "subagent_session_ids": sorted(subagent_ids),
+            "subagent_session_count": len(subagent_ids),
+            "lead_requests": len(lead_records),
+            "subagent_requests": len(subagent_records),
+            "lead_estimated_cost": _cost(lead_records),
+            "subagent_estimated_cost": _cost(subagent_records),
+            "includes_subagents": bool(subagent_ids),
+        }
     requests = [_request_detail(record, table) for record in records]
     latest = db.latest_metrics()
     token_total, gpu_total = db.enrichment_overhead_totals()
@@ -481,6 +541,7 @@ def build_report(
         "token_scope": "optional local model enrichment tokens only; host API traffic is never modified",
     }
     periods = [record.timestamp for record in records]
+    daily_budget_limit, monthly_budget_limit = db.get_budget_limits()
     report: dict[str, Any] = {
         "schema_version": REPORT_SCHEMA,
         "generated_at": now_iso(),
@@ -490,7 +551,16 @@ def build_report(
         "tokenizer": tokenizer_name or get_tokenizer().name,
         "period": {"start": min(periods) if periods else None, "end": max(periods) if periods else None},
         **aggregation,
+        "session_scope": session_scope,
         "requests": requests,
+        "budget": {
+            **compute_budget(
+                all_records,
+                daily_limit=daily_budget_limit,
+                monthly_limit=monthly_budget_limit,
+            ),
+            "currency": table.currency,
+        },
         "self_monitor": self_monitor,
         "notes": list(REPORT_NOTES),
     }

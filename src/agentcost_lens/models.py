@@ -106,6 +106,10 @@ _SAFE_METADATA_KEYS = {
     # Cache-mix-adjusted input unit price (currency per 1M input tokens) for
     # a realistic reference saving; None/absent when not supplied.
     "cache_adjusted_input_rate_per_million",
+    # DSH subagent lineage metadata (only IDs / classification; never content).
+    "parent_session_id",
+    "session_origin",
+    "delegation_depth",
 }
 
 

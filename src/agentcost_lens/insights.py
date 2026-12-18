@@ -112,6 +112,35 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
+    budget = report.get("budget") or {}
+    if isinstance(budget, Mapping) and budget.get("state") in {"warning", "over"}:
+        alerts = [alert for alert in budget.get("alerts", []) if isinstance(alert, Mapping)]
+        pieces: list[str] = []
+        labels = {"daily": "今日预算", "monthly": "本月预算"}
+        for alert in alerts:
+            label = labels.get(str(alert.get("period")), str(alert.get("period")))
+            spent = _money(alert.get("spent"), currency)
+            limit = _money(alert.get("limit"), currency)
+            pieces.append(f"{label}已用 {spent} / {limit}（{_pct(alert.get('ratio'))}）")
+        over = budget.get("state") == "over"
+        findings.append(
+            {
+                "id": "budget_alert",
+                "severity": "warning",
+                "title": "预算提醒：" + "；".join(pieces),
+                "detail": (
+                    "预算使用情况按本机本地日 / 月统计当前数据库的全部记录（不受会话筛选影响）；"
+                    "达到 80% 提示、超过 100% 标记超支。这是本地估算提醒，不会阻止或限制供应商调用。"
+                ),
+                "recommendation": (
+                    "核对当前预算与模型价格；可切换较便宜的模型、减少不必要上下文，或在悬浮窗点击预算行调整限额。"
+                ),
+                "savings_tokens": None,
+                "savings_cost_estimate": None,
+                "evidence": {"budget_state": "over" if over else "warning", "alerts": alerts},
+            }
+        )
+
     flagged = int(totals.get("retry_loop_requests", 0) or 0)
     if flagged > 0:
         flagged_cost = float(totals.get("retry_loop_cost", 0.0) or 0.0)

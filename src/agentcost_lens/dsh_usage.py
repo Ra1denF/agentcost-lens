@@ -170,6 +170,15 @@ def record_from_dsh_metadata(
     called_schema = sum(definition.schema_tokens for definition in definitions if definition.name in called_names)
     unused_schema = max(0, schema_total - called_schema)
     metadata: dict[str, Any] = {"source": "dsh-session-usage"}
+    parent_session = item.get("parent_session_id") or item.get("parentSession")
+    if parent_session:
+        metadata["parent_session_id"] = str(parent_session)
+    origin = item.get("session_origin") or item.get("origin")
+    if origin:
+        metadata["session_origin"] = str(origin)
+    depth = item.get("delegation_depth")
+    if isinstance(depth, int) and not isinstance(depth, bool) and depth >= 0:
+        metadata["delegation_depth"] = depth
     if cost is not None:
         metadata["input_rate_per_million"] = deepseek_input_rate_cny(model, time_ms)
         cache_adjusted_rate = deepseek_cache_adjusted_input_rate_cny(usage, model, time_ms)

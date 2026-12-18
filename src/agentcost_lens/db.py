@@ -265,6 +265,33 @@ class Database:
 
         self.set_meta("capture_enabled", "1" if enabled else "0")
 
+    def get_budget_limits(self) -> tuple[float | None, float | None]:
+        """Daily and monthly spend limits stored for this database (or None)."""
+
+        values: list[float | None] = []
+        for key in ("budget_daily_limit", "budget_monthly_limit"):
+            raw = self.get_meta(key)
+            if raw is None or str(raw).strip() == "":
+                values.append(None)
+                continue
+            try:
+                number = float(raw)
+            except (TypeError, ValueError):
+                values.append(None)
+                continue
+            values.append(number if number > 0 and number == number and abs(number) != float("inf") else None)
+        return values[0], values[1]
+
+    def set_budget_limits(self, daily_limit: float | None, monthly_limit: float | None) -> None:
+        """Persist budget limits; None/blank clears that window."""
+
+        from .budget import parse_budget_limit
+
+        daily = parse_budget_limit(daily_limit)
+        monthly = parse_budget_limit(monthly_limit)
+        self.set_meta("budget_daily_limit", "" if daily is None else str(daily))
+        self.set_meta("budget_monthly_limit", "" if monthly is None else str(monthly))
+
     def get_degrade_state(self) -> dict[str, Any]:
         raw = self.get_meta("degraded_state")
         if not raw:

@@ -123,6 +123,9 @@ if (fs.existsSync(sessionsRoot)) {
           const provider = (route && route.provider) || source.provider || 'unknown';
           const model = (route && route.model) || source.model || 'unknown';
           const sessionId = (session && session.id) || sessionDir;
+          const parentSessionId = (session && (session.parentSession || session.parentSessionId)) || null;
+          const sessionOrigin = (session && session.origin) || null;
+          const delegationDepth = Number((session && session.delegationDepth) || 0);
           const at = Number(event.time || 0);
           if (!Number.isFinite(at) || at <= 0) continue;
           const content = event.data.message && event.data.message.content;
@@ -142,6 +145,9 @@ if (fs.existsSync(sessionsRoot)) {
             model,
             tool_set_id: currentToolSetId,
             called_tools: calledTools,
+            parent_session_id: parentSessionId,
+            session_origin: sessionOrigin,
+            delegation_depth: Number.isFinite(delegationDepth) ? delegationDepth : 0,
             usage: {
               inputTokens: Number(usage.inputTokens || 0),
               outputTokens: Number(usage.outputTokens || 0),

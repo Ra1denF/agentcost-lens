@@ -102,7 +102,7 @@ class FloatingModelTests(unittest.TestCase):
         snapshot = load_floating_snapshot(self.config)
         view = floating_view(snapshot, interval_seconds=10.0)
         self.assertEqual(set(view), {
-            "badge", "cost_label", "cost", "cost_sub", "savings", "cache_value", "cache_sub",
+            "badge", "cost_label", "cost", "cost_sub", "budget", "savings", "cache_value", "cache_sub",
             "schema_value", "schema_sub", "retry_value", "retry_sub", "plugin_value", "plugin_sub",
             "footer_ok", "footer_right",
         })

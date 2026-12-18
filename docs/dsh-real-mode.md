@@ -115,6 +115,40 @@ py -3.11 -m agentcost_lens floating --db .agentcost-out\real\dsh.sqlite3 --price
 
 **最小化到屏幕边角**：标题栏 `–` 按钮会按当前窗口位置把 HUD 吸附到最近的屏幕工作区边角（避让任务栏），隐藏大窗，只保留费用胶囊；鼠标移入胶囊后自动展开为一条小横条（费用、缓存命中、未用 Schema、请求数、“展开 ▸”），鼠标移出收回，点击胶囊/小条恢复完整窗口。最小化期间刷新和同步继续；小条上的估算同样不是账单。
 
+## 预算提醒、子代理汇总与优化对照
+
+### 每日 / 月度预算提醒
+
+- 预算设置按数据库持久化，币种沿用 HUD/价格表币种。覆盖**该数据库全部记录**（不受“切换会话”筛选影响），按本机本地日期 / 月份汇总。
+- 在悬浮窗点击费用下方的 **预算行**（未设置时显示“预算未设置 · 今日… · 本月… · 点此设置”）可打开设置框，填写每日 / 月度预算或清除；也可用 CLI：
+
+```powershell
+agentcost budget --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-cn.toml --daily 30 --monthly 300
+agentcost budget --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-cn.toml   # 查看当前预算和已用
+agentcost budget --db .agentcost-out\real\dsh.sqlite3 --clear                             # 清除预算
+```
+
+- 使用率达到 80% 进入 `warning`（HUD 预算行 / 规则发现变琥珀色），超过 100% 进入 `over`（红色，并显示超支金额）；最小化胶囊的状态点也会变为琥珀 / 红色，展开小条约摘要加“预算提醒 / 预算超支”。**只是本地提醒，不会限制或中断供应商调用。**
+
+### 子代理费用汇总
+
+- DSH 子会话头里的 `parentSession` / `origin: "subagent"` / `delegationDepth` 通过 bridge 写入 Lens 记录元数据（仅 ID / 分类，不含内容）。
+- 选择某个父会话统计时，会自动递归包含它的所有子代理会话（以及孙代理）；报告的 `session_scope` 给出 `included_session_ids`、`subagent_session_count`、`subagent_requests`、`lead_estimated_cost`、`subagent_estimated_cost`。HUD 费用标签会显示“含 N 子代理”，费用 = lead + 子代理合计。
+- 注意：本地当前历史里没有实际子代理会话（全部 `delegationDepth=0`），所以现有数字不含子代理；该行为已用合成父→子→孙会话测试覆盖，未来 DSH 产生子会话后自动生效。
+
+### 工具优化排行榜与优化前后对比
+
+- 悬浮窗费用行新增 **“工具榜”** 按钮：按当前筛选下未用 Schema Token 降序列出 Top 20 工具，显示注入次数、调用次数、未用 Token、未用/注入比例、按缓存结构参考可省与未计缓存上限。
+- CLI 增加会话对比（自动包含各自子代理）：
+
+```powershell
+agentcost compare --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-cn.toml `
+  --before session-c3b43624-73ff-4723-8a3a-fea211d4c6ed `
+  --after session-70a415cf-2d22-4424-b980-4fcae3ac74b7
+```
+
+  输出请求数、总费用、每次请求费用、总输入 / 输出、平均输入、缓存命中率、每请求 Schema 注入 / 未用、上下文浪费率、缓存结构参考可省、未定价请求的变化；可用 `--json` 获取完整结果。对比是描述性差异，不自动证明因果（请求量、任务难度、模型可能不同）。
+
 ## 边界与注意事项
 
 - **真实 usage + 本地估算 Schema 的混合模式**：费用、Token、缓存来自真实 usage；工具 Schema 归属来自 DSH 日志，其 token 数是 heuristic-v2 估算（88 工具对照误差 +0.84%）。未采集系统提示、历史消息等上下文构成；`context_coverage` 仅约 5%，其余不要当作已测量内容。

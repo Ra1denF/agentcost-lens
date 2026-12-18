@@ -13,6 +13,7 @@ from typing import Any, Sequence
 
 from . import __version__
 from .collector import Collector
+from .budget import parse_budget_limit
 from .config import LensConfig, load_config
 from .db import Database
 from .importers import import_jsonl, import_lens_db, import_sqlite_log
@@ -141,6 +142,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="on=恢复实时采集，off=暂停新的实时采集，status=查看当前状态（默认）",
     )
     p.set_defaults(func=_cmd_switch)
+
+    p = sub.add_parser("budget", help="查看或设置每日 / 月度费用预算提醒（本地估算，不是强制限额）")
+    _add_common(p)
+    p.add_argument("--daily", type=float, metavar="AMOUNT", help="每日预算（当前币种，例如 30）")
+    p.add_argument("--monthly", type=float, metavar="AMOUNT", help="月度预算（当前币种，例如 300）")
+    p.add_argument("--clear", action="store_true", help="清除每日和月度预算")
+    p.set_defaults(func=_cmd_budget)
+
+    p = sub.add_parser("compare", help="对比两个会话（含各自子代理）的费用、缓存与 Schema 指标")
+    _add_common(p)
+    p.add_argument("--before", metavar="SESSION_ID", required=True, help="基准会话（例如优化前）")
+    p.add_argument("--after", metavar="SESSION_ID", required=True, help="对比会话（例如优化后）")
+    p.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
+    p.set_defaults(func=_cmd_compare)
 
     p = sub.add_parser("status", help="显示数据库位置、记录数、降级状态与最新自监控")
     _add_common(p)
@@ -444,6 +459,109 @@ def _cmd_switch(args: argparse.Namespace) -> int:
         print(f"实时采集开关：{'开启' if db.is_capture_enabled() else '已暂停'}")
         print(f"数据库：{config.db_path}")
         print(f"本地小模型增强：{'已启用' if config.enrichment.enabled else '默认关闭'}（暂停采集期间也不会调用）")
+    return 0
+
+
+def _cmd_budget(args: argparse.Namespace) -> int:
+    from .floating import format_cost
+
+    config = _resolve_config(args)
+    db = Database(config.db_path)
+    if args.clear and (args.daily is not None or args.monthly is not None):
+        print("不能同时使用 --clear 与 --daily / --monthly。", file=sys.stderr)
+        return 2
+    daily, monthly = db.get_budget_limits()
+    if args.clear:
+        db.set_budget_limits(None, None)
+        daily, monthly = None, None
+    else:
+        try:
+            if args.daily is not None:
+                daily = parse_budget_limit(args.daily)
+            if args.monthly is not None:
+                monthly = parse_budget_limit(args.monthly)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if args.daily is not None or args.monthly is not None:
+            db.set_budget_limits(daily, monthly)
+    report = build_report(db, price_table=_load_prices(config))
+    budget = report["budget"]
+    currency = report["currency"]
+    print(f"费用预算（{currency}，本地估算提醒，不是强制限额；按数据库全部记录统计）")
+    for label, prefix in (("每日预算", "daily"), ("月度预算", "monthly")):
+        limit = budget.get(f"{prefix}_limit")
+        current = budget.get(f"{prefix}_spent") or 0.0
+        ratio = budget.get(f"{prefix}_ratio")
+        state = budget.get(f"{prefix}_state", "unset")
+        if limit is None:
+            print(f"  {label}: 未设置 · 已用 {format_cost(current, currency)}")
+        else:
+            state_label = {"over": "已超支", "warning": "已达 80% 提醒线", "ok": "正常"}.get(state, state)
+            percentage = "—" if ratio is None else f"{float(ratio) * 100:.1f}%"
+            print(
+                f"  {label}: {format_cost(limit, currency)} · 已用 {format_cost(current, currency)}"
+                f"（{percentage}）· {state_label}"
+            )
+    print(f"  今日: {format_cost(budget.get('daily_spent'), currency)} · 本月: {format_cost(budget.get('monthly_spent'), currency)}")
+    if budget.get("state") == "unset":
+        print("  设置示例: agentcost budget --daily 30 --monthly 300")
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    import json
+
+    from .comparison import build_comparison
+    from .floating import format_cost
+
+    config = _resolve_config(args)
+    db = Database(config.db_path)
+    table = _load_prices(config)
+    report = build_comparison(
+        db,
+        before_session=args.before,
+        after_session=args.after,
+        price_table=table,
+        tokenizer_name=get_tokenizer().name,
+    )
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    currency = str(report["after"].get("currency") or report["before"].get("currency") or "USD")
+
+    def _fmt(value: Any, kind: str) -> str:
+        if value is None:
+            return "—"
+        if kind == "int":
+            return f"{int(round(float(value))):,}"
+        if kind == "tokens":
+            return f"{float(value):,.0f}"
+        if kind == "percent":
+            return f"{float(value) * 100:.1f}%"
+        if kind == "money":
+            return format_cost(value, currency)
+        return str(value)
+
+    print(f"AgentCost Lens 会话对比 · {currency}")
+    print(f"基准（before）: {args.before}  ·  {report['before']['requests']} 个请求")
+    print(f"对比（after） : {args.after}  ·  {report['after']['requests']} 个请求")
+    if report["before"].get("session_scope", {}).get("includes_subagents"):
+        print("  before 含子代理:", report["before"]["session_scope"]["subagent_session_count"], "个")
+    if report["after"].get("session_scope", {}).get("includes_subagents"):
+        print("  after 含子代理:", report["after"]["session_scope"]["subagent_session_count"], "个")
+    print("-" * 82)
+    print(f"{'指标':<30} {'before':>16} {'after':>16} {'变化':>12}")
+    for row in report["rows"]:
+        before_text = _fmt(row["before"], row["kind"])
+        after_text = _fmt(row["after"], row["kind"])
+        if row["delta_pct"] is None:
+            change = "—" if row["delta"] is None else ("新增" if row["before"] == 0 else "—")
+        else:
+            change = f"{row['delta_pct'] * 100:+.1f}%"
+        print(f"{row['label']:<30} {before_text:>16} {after_text:>16} {change:>12}")
+    print("-" * 82)
+    print(report["note"])
     return 0
 
 

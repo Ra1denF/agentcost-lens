@@ -14,11 +14,12 @@ import queue
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .budget import budget_alert_message, parse_budget_limit
 from .config import LensConfig
 from .db import Database
 from .models import now_iso
@@ -35,6 +36,7 @@ VIEW_KEYS = (
     "cost_label",
     "cost",
     "cost_sub",
+    "budget",
     "savings",
     "cache_value",
     "cache_sub",
@@ -184,12 +186,20 @@ class FloatingSnapshot:
     session_id: str | None = None
     task_id: str | None = None
     model: str | None = None
+    subagent_session_count: int = 0
+    subagent_estimated_cost: float = 0.0
+    lead_estimated_cost: float | None = None
+    budget: dict[str, Any] = field(default_factory=dict)
+    tools: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_report(cls, report: Mapping[str, Any]) -> "FloatingSnapshot":
         totals = report.get("totals", {}) or {}
         monitor = report.get("self_monitor", {}) or {}
         filters = report.get("filters", {}) or {}
+        scope = report.get("session_scope", {}) or {}
+        budget = report.get("budget", {}) or {}
+        tools = report.get("tools", []) or []
 
         def opt_float(value: Any) -> float | None:
             return None if value is None else float(value)
@@ -230,6 +240,11 @@ class FloatingSnapshot:
             session_id=filters.get("session_id"),
             task_id=filters.get("task_id"),
             model=filters.get("model"),
+            subagent_session_count=int(scope.get("subagent_session_count", 0) or 0),
+            subagent_estimated_cost=float(scope.get("subagent_estimated_cost", 0.0) or 0.0),
+            lead_estimated_cost=opt_float(scope.get("lead_estimated_cost")) if scope else None,
+            budget=dict(budget) if isinstance(budget, Mapping) else {},
+            tools=tuple(dict(tool) for tool in tools[:20] if isinstance(tool, Mapping)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -357,6 +372,11 @@ class FloatingModel:
         except Exception:
             pass
 
+    def set_budget_limits(self, daily_limit: float | None, monthly_limit: float | None) -> None:
+        Database(self.config.db_path).set_budget_limits(
+            parse_budget_limit(daily_limit), parse_budget_limit(monthly_limit)
+        )
+
 
 def _local_time_text(iso_timestamp: str) -> str:
     try:
@@ -379,6 +399,8 @@ def floating_view(
     interval_text = _format_interval(interval)
     currency = snapshot.currency
     scope = floating_scope_label(snapshot.session_id, snapshot.task_id, snapshot.model)
+    if snapshot.subagent_session_count > 0:
+        scope += f" · 含 {snapshot.subagent_session_count} 子代理"
     view: dict[str, str] = {
         "badge": (
             "已暂停采集"
@@ -388,6 +410,7 @@ def floating_view(
         "cost_label": f"估算费用 · {scope}",
         "cost_sub": "",
         "cost": "—",
+        "budget": _budget_text(snapshot),
         "savings": "",
         "cache_value": "—",
         "cache_sub": "—",
@@ -418,6 +441,10 @@ def floating_view(
             f"已定价 {snapshot.priced_requests}/{snapshot.requests} 个请求 · 估算费用，不是账单"
             + (f" · {snapshot.estimated_usage_requests} 个估算" if snapshot.estimated_usage_requests else "")
         )
+        if snapshot.subagent_session_count > 0:
+            view["cost_sub"] += (
+                f" · 含 {snapshot.subagent_session_count} 子代理 {format_cost(snapshot.subagent_estimated_cost, currency)}"
+            )
     else:
         view["cost"] = "—"
         view["cost_sub"] = (
@@ -490,6 +517,37 @@ def floating_view(
             )
 
     return view
+
+
+def _budget_text(snapshot: FloatingSnapshot) -> str:
+    budget = snapshot.budget or {}
+    if not budget:
+        return ""
+    currency = snapshot.currency
+    has_any_limit = any(budget.get(f"{period}_limit") is not None for period in ("daily", "monthly"))
+    pieces: list[str] = []
+    for period, label in (("daily", "今日"), ("monthly", "本月")):
+        limit = budget.get(f"{period}_limit")
+        spent = float(budget.get(f"{period}_spent", 0.0) or 0.0)
+        ratio = budget.get(f"{period}_ratio")
+        state = str(budget.get(f"{period}_state", "unset"))
+        if limit is not None:
+            if state == "over":
+                pieces.append(f"{label}预算超支 {_compact_cost(max(0.0, spent - float(limit)), currency)}")
+            elif state == "warning":
+                pieces.append(f"{label}预算已用 {_format_pct(ratio)}")
+            else:
+                pieces.append(
+                    f"{label} {_compact_cost(spent, currency)}/{_compact_cost(limit, currency)}（{_format_pct(ratio)}）"
+                )
+        elif not has_any_limit:
+            pieces.append(f"{label} {_compact_cost(spent, currency)}")
+    text = " · ".join(pieces)
+    if str(budget.get("state")) in {"warning", "over"}:
+        return "⚠ " + text + " · 点此调整"
+    if not has_any_limit:
+        return "预算未设置 · " + text + " · 点此设置"
+    return "预算 " + text + " · 点此设置"
 
 
 def _enable_windows_dpi_awareness() -> None:
@@ -717,6 +775,8 @@ class FloatingWindow:
         ).pack(side="left")
         self.session_button = self._make_button(cost_row, "切换会话", self._open_session_menu)
         self.session_button.pack(side="right", padx=(px(6), 0))
+        self.tool_button = self._make_button(cost_row, "工具榜", self._open_tool_leaderboard)
+        self.tool_button.pack(side="right", padx=(px(6), 0))
         self.cost_label = tk.Label(
             cost_block,
             textvariable=self.vars["cost"],
@@ -735,6 +795,17 @@ class FloatingWindow:
             font=self.fonts["small"],
             anchor="w",
         ).pack(fill="x")
+        self.budget_label = tk.Label(
+            cost_block,
+            textvariable=self.vars["budget"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            cursor="hand2",
+        )
+        self.budget_label.pack(fill="x", pady=(px(2), 0))
+        self.budget_label.bind("<Button-1>", lambda _event: self._open_budget_dialog())
 
         savings = tk.Frame(
             body,
@@ -943,7 +1014,13 @@ class FloatingWindow:
         if snapshot.context_total > 0 or snapshot.tool_schema_tokens > 0:
             parts.append(f"未用 {_format_pct(snapshot.context_waste_rate)}")
         parts.append(f"{snapshot.requests} 次")
-        self.mini_vars["summary"].set(" · ".join(parts))
+        summary = " · ".join(parts)
+        budget_state = (snapshot.budget or {}).get("state")
+        if budget_state == "over":
+            summary = "预算超支 · " + summary
+        elif budget_state == "warning":
+            summary = "预算提醒 · " + summary
+        self.mini_vars["summary"].set(summary)
 
     def _make_button(self, parent: Any, text: str, command: Callable[[], None], *, close: bool = False) -> Any:
         tk = self.tk
@@ -1264,6 +1341,7 @@ class FloatingWindow:
             self._set_dot(self.AMBER if (self._capture_enabled is False or degraded) else self.GREEN)
             self._update_mini_view(self._last_snapshot)
             self._set_mini_dot(self.AMBER if (self._capture_enabled is False or degraded) else self.GREEN)
+            self._style_budget(self._last_snapshot)
             self._set_badge_mode(degraded=degraded)
             self._fit_height()
         else:
@@ -1328,6 +1406,263 @@ class FloatingWindow:
             )
         except Exception:
             pass
+
+    def _open_tool_leaderboard(self) -> None:
+        """Show the current filter's most-unused tool schemas in a table."""
+
+        existing = getattr(self, "_tool_window", None)
+        if existing is not None:
+            try:
+                existing.deiconify()
+                existing.lift()
+                existing.focus_force()
+                return
+            except Exception:
+                self._tool_window = None
+        tk = self.tk
+        px = self._px
+        snapshot = self._last_snapshot
+        currency = snapshot.currency if snapshot is not None else "USD"
+        tools = list(snapshot.tools) if snapshot is not None else []
+        tools.sort(key=lambda item: -int(item.get("unused_schema_tokens", 0) or 0))
+        top = tk.Toplevel(self.root)
+        self._tool_window = top
+        top.title("工具优化排行榜 · AgentCost Lens")
+        top.configure(bg=self.BG)
+        try:
+            top.attributes("-topmost", True)
+        except Exception:
+            pass
+        frame = tk.Frame(top, bg=self.BG, padx=px(12), pady=px(10))
+        frame.pack(fill="both", expand=True)
+        scope = floating_scope_label(
+            snapshot.session_id if snapshot is not None else None,
+            snapshot.task_id if snapshot is not None else None,
+            snapshot.model if snapshot is not None else None,
+        )
+        tk.Label(
+            frame,
+            text="工具优化排行榜 · 按未用 Schema Token 降序",
+            bg=self.BG,
+            fg=self.INK,
+            font=self.fonts["title"],
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            frame,
+            text=(
+                f"当前筛选: {scope} · 仅显示前 20 个工具 · Schema Token 为 heuristic-v2 估算；"
+                "“参考可省”按当前缓存结构折算，“未计缓存上限”未考虑缓存折扣。"
+            ),
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(600),
+        ).pack(fill="x", pady=(px(3), px(6)))
+        lines = ["#   工具                         注入  调用  未用 Token   未用/注入  参考可省      未计缓存上限"]
+        shown = 0
+        for index, tool in enumerate(tools, start=1):
+            unused = int(tool.get("unused_schema_tokens", 0) or 0)
+            if unused <= 0:
+                continue
+            name = str(tool.get("tool_name") or "")[:26]
+            injections = int(tool.get("injections", 0) or 0)
+            calls = int(tool.get("calls", 0) or 0)
+            injected_tokens = int(tool.get("schema_tokens_injected", 0) or 0)
+            unused_share = (unused / injected_tokens * 100) if injected_tokens else 0.0
+            reference = tool.get("unused_schema_cost_cache_adjusted")
+            ceiling = tool.get("unused_schema_cost_estimate")
+            reference_text = _compact_cost(reference, currency) if reference is not None else "—"
+            ceiling_text = _compact_cost(ceiling, currency) if ceiling is not None else "—"
+            lines.append(
+                f"{index:<3} {name:<27} {injections:<5} {calls:<5} {unused:<12,} {unused_share:>7.1f}%  "
+                f"{reference_text:<12} {ceiling_text}"
+            )
+            shown += 1
+            if shown >= 20:
+                break
+        if shown == 0:
+            lines = ["当前筛选下没有可排序的未用工具 Schema 数据（可能尚未采集工具 Schema，或全部工具都被调用）。"]
+        text = tk.Text(
+            frame,
+            width=112,
+            height=min(23, max(4, shown + 3)),
+            bg="#0b1e17",
+            fg=self.INK,
+            insertbackground=self.BG,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.CELL_BORDER,
+            font=self.fonts["small"],
+            wrap="none",
+            padx=px(8),
+            pady=px(6),
+        )
+        text.insert("1.0", "\n".join(lines))
+        text.configure(state="disabled")
+        text.pack(fill="both", expand=True)
+        close = tk.Button(
+            frame,
+            text="关闭",
+            command=lambda: _close_tools(),
+            bg=self.BG,
+            fg=self.MUTED,
+            relief="flat",
+            bd=0,
+            activebackground="#1d4332",
+            activeforeground=self.INK,
+            font=self.fonts["button"],
+            padx=px(10),
+            pady=px(2),
+            cursor="hand2",
+        )
+        close.pack(anchor="e", pady=(px(6), 0))
+
+        def _close_tools() -> None:
+            self._tool_window = None
+            try:
+                top.destroy()
+            except Exception:
+                pass
+
+        top.protocol("WM_DELETE_WINDOW", _close_tools)
+        top.bind("<Escape>", lambda _event: _close_tools())
+        top.update_idletasks()
+        width, height = top.winfo_reqwidth(), top.winfo_reqheight()
+        left, top_edge, right, bottom = self._work_area()
+        x = min(max(self.root.winfo_rootx() - px(20), left), max(left, right - width))
+        y = min(max(self.root.winfo_rooty() + px(40), top_edge), max(top_edge, bottom - height))
+        top.geometry(f"+{int(x)}+{int(y)}")
+        top.focus_force()
+
+    # -- budget reminder -----------------------------------------------------
+    def _style_budget(self, snapshot: FloatingSnapshot | None = None) -> None:
+        source = snapshot if snapshot is not None else self._last_snapshot
+        state = (source.budget or {}).get("state") if source is not None else None
+        color = self.RED if state == "over" else (self.AMBER if state == "warning" else self.MUTED)
+        try:
+            self.budget_label.configure(fg=color)
+        except Exception:
+            pass
+
+    def _open_budget_dialog(self) -> None:
+        if self._closed:
+            return
+        tk = self.tk
+        px = self._px
+        existing = getattr(self, "_budget_dialog", None)
+        if existing is not None:
+            try:
+                existing.destroy()
+            except Exception:
+                pass
+        snapshot = self._last_snapshot
+        budget = (snapshot.budget if snapshot is not None else {}) or {}
+        currency = snapshot.currency if snapshot is not None else "USD"
+        top = tk.Toplevel(self.root)
+        self._budget_dialog = top
+        top.title("设置预算 · AgentCost Lens")
+        top.configure(bg=self.BG)
+        try:
+            top.attributes("-topmost", True)
+        except Exception:
+            pass
+        top.resizable(False, False)
+        frame = tk.Frame(top, bg=self.BG, padx=px(16), pady=px(14))
+        frame.pack(fill="both", expand=True)
+        tk.Label(
+            frame,
+            text=f"每日 / 月度预算（{currency}）",
+            bg=self.BG,
+            fg=self.INK,
+            font=self.fonts["title"],
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            frame,
+            text="留空 = 不设预算；达到 80% 提醒，超过 100% 标记超支。仅本地估算提醒，不会限制供应商消费。",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(330),
+        ).pack(fill="x", pady=(px(4), px(8)))
+
+        form = tk.Frame(frame, bg=self.BG)
+        form.pack(fill="x")
+
+        def _limit_text(value: Any) -> str:
+            return "" if value is None else f"{float(value):g}"
+
+        daily_var = tk.StringVar(master=top, value=_limit_text(budget.get("daily_limit")))
+        monthly_var = tk.StringVar(master=top, value=_limit_text(budget.get("monthly_limit")))
+        entries: list[Any] = []
+        for row, (label, variable) in enumerate((("每日预算", daily_var), ("月度预算", monthly_var))):
+            tk.Label(
+                form, text=label, bg=self.BG, fg=self.MUTED, font=self.fonts["label"], anchor="w"
+            ).grid(row=row, column=0, sticky="w", padx=(0, px(8)), pady=px(3))
+            entry = tk.Entry(
+                form,
+                textvariable=variable,
+                width=14,
+                bg="#17382b",
+                fg=self.INK,
+                insertbackground=self.INK,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=self.CELL_BORDER,
+                highlightcolor=self.LIME,
+                font=self.fonts["label"],
+            )
+            entry.grid(row=row, column=1, sticky="w", pady=px(3))
+            entries.append(entry)
+        error_var = tk.StringVar(master=top, value="")
+        tk.Label(
+            form, textvariable=error_var, bg=self.BG, fg=self.RED, font=self.fonts["small"], anchor="w"
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+        buttons = tk.Frame(form, bg=self.BG)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(px(8), 0))
+
+        def _close() -> None:
+            self._budget_dialog = None
+            try:
+                top.destroy()
+            except Exception:
+                pass
+
+        def save() -> None:
+            try:
+                daily = parse_budget_limit(daily_var.get())
+                monthly = parse_budget_limit(monthly_var.get())
+                self.model.set_budget_limits(daily, monthly)
+            except Exception as exc:
+                error_var.set(str(exc)[:140])
+                return
+            _close()
+            self.request_refresh(force=True)
+
+        tk.Button(buttons, text="取消", command=_close, bg=self.BG, fg=self.MUTED, relief="flat", bd=0,
+                  activebackground="#1d4332", activeforeground=self.INK, font=self.fonts["button"],
+                  padx=px(8), pady=px(3), cursor="hand2").pack(side="left")
+        tk.Button(buttons, text="清除预算", command=lambda: (daily_var.set(""), monthly_var.set(""), save()),
+                  bg=self.BG, fg=self.AMBER, relief="flat", bd=0, activebackground="#1d4332",
+                  activeforeground=self.INK, font=self.fonts["button"], padx=px(8), pady=px(3),
+                  cursor="hand2").pack(side="left", padx=(px(4), 0))
+        tk.Button(buttons, text="保存", command=save, bg="#7fb33d", fg="#10251c", relief="flat", bd=0,
+                  activebackground=self.LIME, activeforeground="#10251c", font=self.fonts["button"],
+                  padx=px(12), pady=px(3), cursor="hand2").pack(side="left", padx=(px(4), 0))
+        top.bind("<Return>", lambda _event: save())
+        top.bind("<Escape>", lambda _event: _close())
+        top.update_idletasks()
+        width, height = top.winfo_reqwidth(), top.winfo_reqheight()
+        left, top_edge, right, bottom = self._work_area()
+        x = min(max(self.root.winfo_rootx() + px(24), left), max(left, right - width))
+        y = min(max(self.root.winfo_rooty() + px(60), top_edge), max(top_edge, bottom - height))
+        top.geometry(f"+{int(x)}+{int(y)}")
+        entries[0].focus_set()
 
     # -- refresh scheduling -----------------------------------------------
     def start(self) -> None:
@@ -1444,8 +1779,11 @@ class FloatingWindow:
             self._draw_toggle()
             dot_color = self.AMBER if (snapshot.degraded or not snapshot.capture_enabled) else self.GREEN
             self._set_dot(dot_color)
-            self._set_mini_dot(dot_color)
+            budget_state = (snapshot.budget or {}).get("state")
+            mini_dot = self.RED if budget_state == "over" else (self.AMBER if budget_state == "warning" else dot_color)
+            self._set_mini_dot(mini_dot)
             self._update_mini_view(snapshot)
+            self._style_budget(snapshot)
             self._set_badge_mode(degraded=snapshot.degraded)
             self._fit_height()
         self._schedule_next()
