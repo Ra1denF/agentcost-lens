@@ -534,6 +534,42 @@ class FloatingModelTests(unittest.TestCase):
             window.close()
             time.sleep(0.1)
 
+    def test_dashboard_toggle_opens_all_sessions_view_and_stops_server(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        try:
+            window = FloatingWindow(
+                FloatingModel(self.config, session_id="sess-refactor-0412"),
+                interval_seconds=10.0,
+                auto_start=False,
+            )
+        except FloatingWindowUnavailable as exc:
+            self.skipTest(f"desktop Tk unavailable: {exc}")
+        try:
+            window.root.withdraw()
+            with mock.patch.object(window, "_open_dashboard_url", return_value=True) as open_url:
+                window.toggle_dashboard()
+                self.assertTrue(window._dashboard_on)
+                self.assertIsNotNone(window._dashboard_server)
+                url = window._dashboard_url
+                self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/$")
+                open_url.assert_called_once_with(url)
+                with urllib.request.urlopen(url + "api/report", timeout=10) as response:
+                    report = json.load(response)
+                self.assertEqual(report["totals"]["requests"], 11)
+                self.assertIsNone(report["filters"]["session_id"])
+                window.root.update()
+                window.toggle_dashboard()
+                self.assertFalse(window._dashboard_on)
+                self.assertIsNone(window._dashboard_server)
+                window.root.update()
+                with self.assertRaises((urllib.error.URLError, OSError)):
+                    urllib.request.urlopen(url + "api/health", timeout=3)
+        finally:
+            window.close()
+            time.sleep(0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

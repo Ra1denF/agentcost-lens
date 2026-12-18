@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -602,6 +604,9 @@ class FloatingWindow:
         self._capture_enabled = True
         self._capture_revision = 0
         self._toggle_busy = False
+        self._dashboard_on = False
+        self._dashboard_server: Any | None = None
+        self._dashboard_url: str | None = None
         self._timer_id: str | None = None
         self._poll_id: str | None = None
         self._drag_offset: tuple[int, int] | None = None
@@ -777,6 +782,37 @@ class FloatingWindow:
         self.session_button.pack(side="right", padx=(px(6), 0))
         self.tool_button = self._make_button(cost_row, "工具榜", self._open_tool_leaderboard)
         self.tool_button.pack(side="right", padx=(px(6), 0))
+        self.dashboard_canvas = tk.Canvas(
+            cost_row,
+            width=px(36),
+            height=px(20),
+            bg=self.BG,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._dashboard_track = self.dashboard_canvas.create_line(
+            px(10), px(10), px(26), px(10), width=px(18), fill="#3a5147", capstyle="round"
+        )
+        self._dashboard_knob = self.dashboard_canvas.create_oval(
+            px(3), px(3), px(17), px(17), fill=self.INK, outline=""
+        )
+        self.dashboard_canvas.pack(side="right")
+        self.dashboard_label = tk.Label(
+            cost_row,
+            text="总览",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["label"],
+            cursor="hand2",
+            bd=0,
+        )
+        self.dashboard_label.pack(side="right", padx=(px(6), px(3)))
+        for widget in (self.dashboard_canvas, self.dashboard_label):
+            widget.bind("<Button-1>", self._on_dashboard_clicked)
+            widget.bind("<Enter>", self._on_dashboard_hover_in)
+            widget.bind("<Leave>", self._on_dashboard_hover_out)
+        self._draw_dashboard_toggle()
         self.cost_label = tk.Label(
             cost_block,
             textvariable=self.vars["cost"],
@@ -1351,6 +1387,130 @@ class FloatingWindow:
         if not self._refreshing:
             self.request_refresh()
 
+    # -- overview dashboard switch -------------------------------------------
+    def _draw_dashboard_toggle(self) -> None:
+        if not hasattr(self, "dashboard_canvas"):
+            return
+        px = self._px
+        if self._dashboard_on:
+            track = "#7fb33d"
+            x0, x1 = px(19), px(33)
+        else:
+            track = "#3a5147"
+            x0, x1 = px(3), px(17)
+        try:
+            self.dashboard_canvas.itemconfigure(self._dashboard_track, fill=track)
+            self.dashboard_canvas.coords(self._dashboard_knob, x0, px(3), x1, px(17))
+        except Exception:
+            pass
+
+    def _on_dashboard_hover_in(self, _event: Any) -> None:
+        try:
+            self.dashboard_label.configure(fg=self.INK)
+        except Exception:
+            pass
+
+    def _on_dashboard_hover_out(self, _event: Any) -> None:
+        try:
+            self.dashboard_label.configure(fg=self.MUTED)
+        except Exception:
+            pass
+
+    def _on_dashboard_clicked(self, _event: Any) -> None:
+        self.toggle_dashboard()
+
+    def toggle_dashboard(self) -> None:
+        """Start/stop the local all-sessions Dashboard and show it in a browser."""
+
+        if self._closed:
+            return
+        if self._dashboard_on:
+            self._stop_dashboard()
+        else:
+            self._start_dashboard()
+
+    def _start_dashboard(self) -> None:
+        if self._closed or self._dashboard_on:
+            return
+        config = self.model.config
+        try:
+            from .dashboard import DashboardServer
+
+            prices = (
+                PriceTable.from_toml(config.prices_path)
+                if config.prices_path is not None
+                else PriceTable(source="no-prices")
+            )
+            server = DashboardServer(config, prices, host="127.0.0.1", port=0).start_background()
+            self._dashboard_server = server
+            self._dashboard_url = f"http://127.0.0.1:{server.port}/"
+            self._dashboard_on = True
+            self._draw_dashboard_toggle()
+        except Exception as exc:
+            self._dashboard_server = None
+            self._dashboard_url = None
+            self._dashboard_on = False
+            self._draw_dashboard_toggle()
+            self.vars["footer_ok"].set("总览启动失败：" + _shorten(str(exc).strip() or "未知错误", 28))
+            self._fit_height()
+            return
+        if not self._open_dashboard_url(self._dashboard_url):
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(self._dashboard_url)
+            except Exception:
+                pass
+            self.vars["footer_ok"].set("总览已启动 · 链接已复制到剪贴板")
+            self._fit_height()
+
+    def _stop_dashboard(self) -> None:
+        server = self._dashboard_server
+        self._dashboard_server = None
+        self._dashboard_url = None
+        self._dashboard_on = False
+        if server is not None:
+            try:
+                server.stop()
+            except Exception:
+                pass
+        try:
+            self._draw_dashboard_toggle()
+        except Exception:
+            pass
+
+    def _open_dashboard_url(self, url: str) -> bool:
+        """Open the local Dashboard URL in a browser, with a Windows fallback."""
+
+        try:
+            import webbrowser
+
+            if webbrowser.open(url, new=2):
+                return True
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            program_files = os.environ.get("PROGRAMFILES", "")
+            program_files_x86 = os.environ.get("PROGRAMFILES(X86)", "")
+            local_app_data = os.environ.get("LOCALAPPDATA", "")
+            candidates: list[str] = []
+            for base in (program_files, program_files_x86, local_app_data):
+                if base:
+                    candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+                    candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+            for candidate in candidates:
+                if Path(candidate).is_file():
+                    try:
+                        subprocess.Popen(
+                            [candidate, url],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        return True
+                    except Exception:
+                        continue
+        return False
+
     # -- conversation picker -------------------------------------------------
     def select_session(self, session_id: str | None) -> None:
         """Filter the HUD to one workspace conversation (or all) and refresh."""
@@ -1903,6 +2063,10 @@ class FloatingWindow:
         self._closed = True
         self._cancel_timer()
         self._cancel_mini_poll()
+        try:
+            self._stop_dashboard()
+        except Exception:
+            pass
         if self._poll_id is not None:
             try:
                 self.root.after_cancel(self._poll_id)
