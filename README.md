@@ -2,7 +2,7 @@
 
 **本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> v0.11.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
+> v0.11.1 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
 AgentCost Lens 回答三个具体问题：
 
@@ -34,7 +34,7 @@ AgentCost Lens 回答三个具体问题：
 | DSH 真实 usage 模式 | [scripts/import_dsh_usage.py](scripts/import_dsh_usage.py) + [scripts/dsh_usage_bridge.mjs](scripts/dsh_usage_bridge.mjs) 从本机 DSH 会话日志提取真实 usage、工具调用与注入 Schema（正文与工具定义原文不入库），按 DSH usage 插件 DeepSeek 峰谷 CNY 费率逐次计价；费用与 `usage-ledger.json` 持续一致（验收时 505 次 / ¥16.349766）；同时计算工具 Schema 注入、未用 Token、上下文浪费率、按当前缓存结构参考可省与未计缓存理论上限；88 个 DSH 工具 schema 估算相对参考 BPE 偏差 +0.84%；详见 [真实模式文档](docs/dsh-real-mode.md) |
 | 预算与费用提醒 | 每日 / 月度预算（数据库全部记录，本机本地日 / 月）；HUD 费用下预算行点击设置；达到 80% 黄色提醒、超过 100% 红色超支并显示超支金额；最小化胶囊状态点同步变色；`agentcost budget --daily/--monthly/--clear`；`budget_alert` 规则发现；仅提醒不拦截调用 |
 | 子代理费用汇总 | DSH 子会话的 `parentSession` / `origin` / `delegationDepth` 进入记录元数据；会话筛选自动递归包含所有子代理，报告 `session_scope` 分离 lead 与 subagent 请求数 / 费用；HUD 显示“含 N 子代理”并把子代理费用计入总额；`build_comparison` 同样包含 |
-| 优化前后对照 + 工具排行榜 | HUD“工具榜”按钮列出当前筛选未用 Schema 最多 Top 20 工具（注入/调用/未用 Token/未用率/缓存结构参考可省/未计缓存上限）；`agentcost compare --before SESSION --after SESSION` 对比请求数、总费用、每请求费用、输入输出、缓存命中、每请求 Schema/未用、浪费率、参考可省与未定价请求；支持 `--json` |
+| 优化前后对照 + 工具排行榜 | HUD“工具榜”按钮以整齐表格列出当前筛选未用 Schema 最多 Top 15 工具（注入/调用/未用 Token/未用率/缓存结构参考可省/未计缓存上限）并附公式说明；`agentcost compare --before SESSION --after SESSION` 对比请求数、总费用、每请求费用、输入输出、缓存命中、每请求 Schema/未用、浪费率、参考可省与未定价请求；支持 `--json` |
 | README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、118 个自动化测试 |
 | 估算准确率核验 | 用本地真实 32K BPE 参考量化并校准出 `heuristic-v2`；默认实现相对参考的 Schema 加权偏差约 +4.6%，详细边界见 [估算准确率核验](#估算准确率核验v030) 与 [核验报告](docs/accuracy-report.md) |
 
@@ -407,7 +407,7 @@ agentcost compare --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-
 
 - **预算**：按数据库保存，按本机本地日 / 月统计**全部记录**，不受会话筛选影响；80% 变琥珀色“预算提醒”，>100% 变红并显示超支金额；HUD 最小化胶囊也带琥珀 / 红状态点与摘要。只做本地提醒，绝不限制供应商调用。报告 `budget` 块包含日 / 月限额、已用、比例、剩余、状态与 alerts；触发时规则发现增加 `budget_alert`。
 - **子代理**：bridge 已读取 DSH session 头里的 `parentSession`、`origin`、`delegationDepth`（只有继承信息，无内容）。选中含子代理的会话时，报告会自动递归包含所有后代会话（`included_session_ids`），并给出 `lead_estimated_cost`、`subagent_estimated_cost`、`subagent_session_count`；HUD 费用标签显示“含 N 子代理”。当前本地历史全是 `delegationDepth=0`，没有实际子代理，已有验证来自合成的 lead→child→grandchild 测试，未来子会话出现即生效。
-- **工具排行**：HUD 费用行“工具榜”弹出当前筛选的 Top 20 未用 Schema 工具（注入次数、调用次数、未用 Token、未用比例、缓存结构参考可省、未计缓存上限）。
+- **工具排行**：HUD 费用行“工具榜”弹出当前筛选的 Top 15 未用 Schema 工具表格（注入次数、调用次数、未用 Token、未用比例、缓存结构参考可省、未计缓存上限），窗口内附计算口径。截图：[工具优化排行榜](docs/hud-tool-leaderboard.png)。
 - **会话对比**：CLI 输出请求数、总费用、每请求费用、总输入 / 输出、平均输入、缓存命中率、每请求 Schema 注入 / 未用、上下文浪费率、缓存参考可省、未定价请求的 before / after / 变化；对比是描述性指标，不自动证明因果（任务难度、请求量、模型可能不同）。
 
 ---
@@ -439,7 +439,7 @@ python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices exam
 
 - 顶部：品牌与实时状态徽标（正常 `LIVE · 10s`；暂停采集时 `已暂停采集`；降级时 `已降级 · 纯规则`；刷新失败时 `同步异常`）、**“采集”开关**（绿色 / 圆钮在右 = 开启；灰色 / 圆钮在左 = 暂停）、`刷新` 按钮、`×` 关闭按钮；
 - 顶部新增 **`–` 最小化按钮**：点击后隐藏大窗，按窗口当前所在位置自动吸附到最近的**屏幕工作区边角**（Windows 会避让任务栏）。最小化后只显示一个小费用胶囊（状态点 + 当前范围费用，如 `● ¥19.22 ▸`）；鼠标移上去后展开为一条小横条，显示 `AgentCost Lens`、费用、缓存命中率、未用 Schema 比例与请求数及“展开 ▸”。鼠标移出后自动收回到胶囊；点击胶囊或横条可恢复完整窗口（仍吸附在原边角附近）。窗口处于最小化时每 10 秒刷新照常更新费用与摘要。
-- 费用行右侧：**“工具榜”**（当前筛选未用 Schema 最多的 Top 20 工具，按钮打开表格）与 **“切换会话”** 按钮。点击“切换会话”弹出当前数据库里的会话列表（按最近活动倒序，显示 `session id 简称 · 请求数 · 费用`，最多展示最近 40 个；当前项带 `●`），另含“全部会话”。选中后立即只统计该工作区会话及其子代理，再点“全部会话”可恢复。选择结果写入 `hud-launch.json` 的 `session_id`，下次从桌面快捷方式打开仍保持；DSH 实时同步目标由独立的 `sync_session_id` 保持，不会因为查看历史会话而停止当前任务采集。
+- 费用行右侧：**“工具榜”**（当前筛选未用 Schema 最多的 Top 15 工具表格）与 **“切换会话”** 按钮。点击“切换会话”弹出当前数据库里的会话列表（按最近活动倒序，显示 `session id 简称 · 请求数 · 费用`，最多展示最近 40 个；当前项带 `●`），另含“全部会话”。选中后立即只统计该工作区会话及其子代理，再点“全部会话”可恢复。选择结果写入 `hud-launch.json` 的 `session_id`，下次从桌面快捷方式打开仍保持；DSH 实时同步目标由独立的 `sync_session_id` 保持，不会因为查看历史会话而停止当前任务采集。
 - 费用下方新增 **预算提醒行**：无预算时显示“预算未设置 · 今日 … · 本月 … · 点此设置”；点击打开每日 / 月度预算设置框（也可清除）。有预算时显示限额、已用与比例，达到 80% 变琥珀色、超过 100% 变红色并显示超支金额；最小化胶囊状态点 / 摘要同步提示。预算按数据库全部记录计算，不受会话选择影响，只提醒不限制调用。
 - 估算费用主数字与“已定价 x/y · 估算费用，不是账单”，缺 usage 时显示估算请求数；未定价模型显示 `—` 而不是 $0；
 - 浅绿高亮条：未用工具 Schema 可节省上限与未使用 Token 数（未定价时提示“模型未定价”）；
@@ -781,7 +781,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 | M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
 | M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
 | M3 可选增强 | 完成 | 零依赖本地 Dashboard、桌面悬浮窗（默认每 10 秒自动刷新）、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
-| M4 发布打磨 | 完成（v0.11.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费与缓存结构参考模式、桌面手动启动入口（自动恢复同步）、悬浮窗会话选择器、边角吸附最小化与悬停展开、预算提醒、子代理费用汇总、工具优化榜与会话对比；未发布到 PyPI |
+| M4 发布打磨 | 完成（v0.11.1） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费与缓存结构参考模式、桌面手动启动入口（自动恢复同步）、悬浮窗会话选择器、边角吸附最小化与悬停展开、预算提醒、子代理费用汇总、工具优化榜表格与会话对比；未发布到 PyPI |
 
 后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
 
@@ -849,6 +849,7 @@ agentcost-lens/
 ├─ docs/agentcost-lens.ico                    桌面快捷方式图标（从 HUD 品牌图标生成）
 ├─ docs/dashboard.png, docs/dashboard-findings.png, docs/floating-widget.png, docs/floating-widget-paused.png, docs/dsh-real-hud.png
 ├─ docs/hud-minimized-pill.png, docs/hud-minimized-bar.png  最小化胶囊与悬停展开小条实测截图
+├─ docs/hud-tool-leaderboard.png              工具优化排行榜表格与计算口径截图（Top 15）
 ├─ docs/accuracy-report.md                    完整准确率核验报告、方法与限制
 ├─ docs/dsh-real-mode.md                      DSH 真实 usage 模式方法、实测核对、隐私与边界
 └─ tests/                                     12 个 unittest 文件，共 118 个测试

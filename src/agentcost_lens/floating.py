@@ -1451,7 +1451,7 @@ class FloatingWindow:
         tk.Label(
             frame,
             text=(
-                f"当前筛选: {scope} · 仅显示前 20 个工具 · Schema Token 为 heuristic-v2 估算；"
+                f"当前筛选: {scope} · 仅显示前 15 个工具 · Schema Token 为 heuristic-v2 估算；"
                 "“参考可省”按当前缓存结构折算，“未计缓存上限”未考虑缓存折扣。"
             ),
             bg=self.BG,
@@ -1459,15 +1459,44 @@ class FloatingWindow:
             font=self.fonts["small"],
             anchor="w",
             justify="left",
-            wraplength=px(600),
+            wraplength=px(690),
         ).pack(fill="x", pady=(px(3), px(6)))
-        lines = ["#   工具                         注入  调用  未用 Token   未用/注入  参考可省      未计缓存上限"]
-        shown = 0
+        columns = (
+            ("排名", 34, "center"),
+            ("工具", 170, "w"),
+            ("注入次数", 58, "e"),
+            ("调用次数", 58, "e"),
+            ("未用 Token", 86, "e"),
+            ("未用 / 注入", 72, "e"),
+            ("参考可省", 82, "e"),
+            ("未计缓存上限", 92, "e"),
+        )
+        table = tk.Frame(
+            frame,
+            bg=self.BG,
+            highlightthickness=px(1),
+            highlightbackground=self.CELL_BORDER,
+            bd=0,
+        )
+        table.pack(fill="x", pady=(px(1), px(8)))
+        for column, (title, width, _align) in enumerate(columns):
+            table.columnconfigure(column, minsize=px(width), weight=1 if column == 1 else 0)
+            tk.Label(
+                table,
+                text=title,
+                bg="#0b1e17",
+                fg=self.MUTED,
+                font=self.fonts["badge"],
+                anchor=_align,
+                padx=px(6),
+                pady=px(5),
+            ).grid(row=0, column=column, sticky="ew")
+        rows_added = 0
         for index, tool in enumerate(tools, start=1):
             unused = int(tool.get("unused_schema_tokens", 0) or 0)
             if unused <= 0:
                 continue
-            name = str(tool.get("tool_name") or "")[:26]
+            name = _shorten(str(tool.get("tool_name") or ""), 26)
             injections = int(tool.get("injections", 0) or 0)
             calls = int(tool.get("calls", 0) or 0)
             injected_tokens = int(tool.get("schema_tokens_injected", 0) or 0)
@@ -1476,33 +1505,75 @@ class FloatingWindow:
             ceiling = tool.get("unused_schema_cost_estimate")
             reference_text = _compact_cost(reference, currency) if reference is not None else "—"
             ceiling_text = _compact_cost(ceiling, currency) if ceiling is not None else "—"
-            lines.append(
-                f"{index:<3} {name:<27} {injections:<5} {calls:<5} {unused:<12,} {unused_share:>7.1f}%  "
-                f"{reference_text:<12} {ceiling_text}"
+            cells = (
+                (str(index), "center", self.MUTED),
+                (name, "w", self.INK),
+                (f"{injections:,}", "e", self.INK),
+                (f"{calls:,}", "e", self.INK),
+                (f"{unused:,}", "e", self.INK),
+                (f"{unused_share:.1f}%", "e", self.INK),
+                (reference_text, "e", self.LIME),
+                (ceiling_text, "e", self.MUTED),
             )
-            shown += 1
-            if shown >= 20:
+            row = rows_added + 1
+            row_bg = "#132e24" if row % 2 else "#10271e"
+            for column, (text, align, color) in enumerate(cells):
+                tk.Label(
+                    table,
+                    text=text,
+                    bg=row_bg,
+                    fg=color,
+                    font=self.fonts["label"],
+                    anchor=align,
+                    padx=px(6),
+                    pady=px(5),
+                ).grid(row=row, column=column, sticky="ew")
+            rows_added += 1
+            if rows_added >= 15:
                 break
-        if shown == 0:
-            lines = ["当前筛选下没有可排序的未用工具 Schema 数据（可能尚未采集工具 Schema，或全部工具都被调用）。"]
-        text = tk.Text(
+        if rows_added == 0:
+            tk.Label(
+                frame,
+                text="当前筛选下没有可排序的未用工具 Schema 数据（可能尚未采集工具 Schema，或全部工具都被调用）。",
+                bg=self.BG,
+                fg=self.MUTED,
+                font=self.fonts["small"],
+                anchor="w",
+            ).pack(fill="x", pady=(px(4), px(10)))
+        formula = tk.Frame(
             frame,
-            width=112,
-            height=min(23, max(4, shown + 3)),
-            bg="#0b1e17",
-            fg=self.INK,
-            insertbackground=self.BG,
-            relief="flat",
+            bg="#122d23",
             highlightthickness=1,
             highlightbackground=self.CELL_BORDER,
-            font=self.fonts["small"],
-            wrap="none",
-            padx=px(8),
-            pady=px(6),
+            bd=0,
         )
-        text.insert("1.0", "\n".join(lines))
-        text.configure(state="disabled")
-        text.pack(fill="both", expand=True)
+        formula.pack(fill="x", pady=(0, px(8)))
+        tk.Label(
+            formula,
+            text="计算口径（均为估算，不是账单金额，也不是节省承诺）",
+            bg="#122d23",
+            fg=self.INK,
+            font=self.fonts["label"],
+            anchor="w",
+        ).pack(fill="x", padx=px(10), pady=(px(7), px(2)))
+        tk.Label(
+            formula,
+            text=(
+                "• 参考可省 = Σ（未用 Schema Token × 该次调用的输入侧混合单价 ÷ 1,000,000）。"
+                "混合单价 = 该次实际输入侧费用 ÷ 该次总输入 Token，即假设未用 Schema 的缓存 / 未缓存构成与整次输入相同。\n"
+                "• 未计缓存上限 = Σ（未用 Schema Token × 该次请求当时的未缓存基础输入单价 ÷ 1,000,000；"
+                "北京时间工作日高峰 09–12、14–18 时按峰价）。假设这些 Token 全部按未缓存输入计费，不扣缓存折扣；"
+                "它是理论上限，可能高于实际总费用。\n"
+                "• Schema Token 由 heuristic-v2 估算（当前 88 个 DSH 工具对照本地 BPE 加权偏差 +0.84%）。"
+                "缓存结构 / 实际提示词变化后，参考值和上限都可能不同。"
+            ),
+            bg="#122d23",
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(690),
+        ).pack(fill="x", padx=px(10), pady=(0, px(8)))
         close = tk.Button(
             frame,
             text="关闭",
