@@ -268,7 +268,7 @@ class FloatingModelTests(unittest.TestCase):
         self.assertEqual(format_cost(0.00622805), "$0.006228")
         self.assertEqual(format_cost(0.032539775), "$0.0325")
         self.assertEqual(format_cost(12.345), "$12.35")
-        self.assertEqual(format_cost(1.5, "EUR"), "1.500000 EUR")
+        self.assertEqual(format_cost(1.5, "EUR"), "1.50 EUR")
         self.assertEqual(format_cost(float("nan")), "—")
 
     def test_cli_floating_command_defaults_and_interval_errors(self) -> None:

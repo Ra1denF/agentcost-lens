@@ -24,8 +24,8 @@ def _money(value: Any, currency: str) -> str:
             return f"${number:.6f}"
         return f"${number:.8f}"
     if currency.upper() in {"CNY", "RMB"}:
-        return f"¥{number:,.6f}"
-    return f"{number:.6f} {currency}"
+        return f"¥{number:,.2f}"
+    return f"{number:,.2f} {currency}"
 
 
 def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:

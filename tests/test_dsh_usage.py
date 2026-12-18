@@ -55,7 +55,7 @@ class DshUsageTests(unittest.TestCase):
         view = floating_view(snapshot)
         self.assertIn("未计缓存理论上限", view["savings"])
         self.assertNotIn("可节省上限", view["savings"])
-        self.assertIn("¥2.000000", view["savings"])
+        self.assertIn("¥2.00", view["savings"])
         # A normal, lower estimate keeps the original actionable wording.
         harmless = FloatingSnapshot(
             requests=1,
@@ -153,7 +153,7 @@ class DshUsageTests(unittest.TestCase):
             view = floating_view(snapshot)
             self.assertEqual(snapshot.currency, "CNY")
             self.assertEqual(snapshot.context_total, 0)
-            self.assertEqual(view["cost"], "¥20.080000")
+            self.assertEqual(view["cost"], "¥20.08")
             self.assertEqual(view["savings"], "未采集工具 Schema · 当前仅统计真实 usage")
             self.assertEqual(view["schema_value"], "—")
             self.assertEqual(view["schema_sub"], "未采集上下文 · 仅 usage 用量")

@@ -345,7 +345,7 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
     const cur = String(currency || "USD").toUpperCase();
     const sign = n < 0 ? "-" : "";
     const a = Math.abs(n);
-    if (cur !== "USD") return sign + a.toFixed(6) + " " + cur;
+    if (cur !== "USD") return sign + a.toFixed(2) + " " + cur;
     if (a >= 1) return sign + "$" + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     if (a >= 0.01) return sign + "$" + a.toFixed(4);
     if (a >= 0.000001) return sign + "$" + a.toFixed(6);

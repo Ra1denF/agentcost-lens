@@ -162,6 +162,7 @@ agentcost compare --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-
 - 工具调用仅记录 `requested`，未导入工具结果的成功/失败、重试/循环、延迟；这些指标为零不代表真实为零。
 - 真实费用约每 5 秒同步一次，HUD 每 10 秒刷新，因此显示最多约 15 秒延迟；可点刷新。
 - **总开关**：本数据库的 `capture_enabled` 仍生效。关闭后 importer 不再插入新记录；但 DSH 平台消耗不会停止，也不会补记暂停期间的 usage。
+- 显示精度：HUD、Dashboard、CLI 的人类可读费用把 CNY 金额显示为两位小数；数据库、报告 JSON、CSV 仍保存完整精度。验证脚本里的六位小数对照针对原始数据，不受显示格式影响。
 - usage 来自 DSH 日志中已经完成的调用；进行中的调用在 assistant message 落盘后才计入。没有成功 assistant message 的失败调用不在 `assistant/message.usage` 里。
 - 非 DeepSeek 路由会被列为未定价；`deepseek-v4-pro` 的历史档期与折价按 DSH 插件规则处理。
 - 该模式不改变 DSH 的请求路径、不增加模型 API Token；只增加本地后台 Node/Python 同步进程及 HUD。

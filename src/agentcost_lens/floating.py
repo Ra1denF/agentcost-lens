@@ -102,8 +102,8 @@ def format_cost(value: Any, currency: str = "USD") -> str:
             return f"${number:.6f}"
         return f"${number:.8f}"
     if str(currency).upper() in {"CNY", "RMB"}:
-        return f"¥{number:,.6f}"
-    return f"{number:,.6f} {currency}"
+        return f"¥{number:,.2f}"
+    return f"{number:,.2f} {currency}"
 
 
 def _compact_cost(value: Any, currency: str = "USD") -> str:
@@ -121,7 +121,7 @@ def _compact_cost(value: Any, currency: str = "USD") -> str:
     if code == "USD":
         return f"${number:,.2f}" if abs(number) >= 0.01 else f"${number:.4f}"
     if code in {"CNY", "RMB"}:
-        return f"¥{number:,.2f}" if abs(number) >= 0.01 else f"¥{number:.4f}"
+        return f"¥{number:,.2f}"
     return f"{number:,.2f} {currency}"
 
 

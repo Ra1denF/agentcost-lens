@@ -627,7 +627,7 @@ def _fmt_cost(value: Any, currency: str = "USD") -> str:
         if abs(number) >= 0.000001:
             return f"${number:.6f}"
         return f"${number:.8f}"
-    return f"{number:,.6f} {currency}"
+    return f"{number:,.2f} {currency}"
 
 
 def _fmt_ms(value: Any) -> str:
