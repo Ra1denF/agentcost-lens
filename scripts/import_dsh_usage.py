@@ -13,6 +13,7 @@ response, tool content or tool schema data.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,45 @@ if str(ROOT / "src") not in sys.path:
 
 from agentcost_lens.db import Database  # noqa: E402
 from agentcost_lens.dsh_usage import import_dsh_metadata, scope_cost_cny  # noqa: E402
+
+# pythonw (the shortcut's background watcher) starts with stdout/stderr = None.
+# Avoid a print() crash that would silently stop the sync after its first pass.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = sys.stdout
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except Exception:
+        pass
+
+_watch_mutex: int | None = None
+
+
+def _acquire_watch_mutex(db_path: Path, session: str | None) -> bool:
+    """Allow one background watcher per (database, session) on Windows."""
+
+    global _watch_mutex
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        digest = hashlib.sha1(
+            f"{db_path.resolve()}|{session or '*'}|usage-watch".encode("utf-8")
+        ).hexdigest()[:20]
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, f"Local\\AgentCostLensDshWatcher-{digest}")
+        if not handle:
+            return True
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _watch_mutex = handle
+        return True
+    except Exception:
+        return True
 
 
 def run_bridge(node: str, session: str | None, dsh_home: str | None) -> tuple[list[dict], dict]:
@@ -70,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.watch < 0:
         parser.error("--watch must be non-negative")
+    if args.watch and not _acquire_watch_mutex(Path(args.db).expanduser(), args.session):
+        print("已有相同数据库 / 会话的 DSH usage 同步进程在运行，本次跳过重复启动。", flush=True)
+        return 0
     db = Database(Path(args.db).expanduser())
     if args.watch and args.session:
         # Remember the live sync target so the desktop shortcut's manual HUD

@@ -109,6 +109,8 @@ py -3.11 -m agentcost_lens floating --db .agentcost-out\real\dsh.sqlite3 --price
 
 本机当前已经运行第 2、3 步的后台作业。要求本机 Node 22.15+/24（对 `zlib.zstdDecompressSync` 的支持）；本机使用 Node v24.16.0。Python 端仍是零第三方依赖。要重新导入已有账本，需要先停止写入并删除旧库（本命令不会更新已存在的同 `request_id` 记录，以保证幂等）。
 
+**重启电脑 / DSH 后**：后台进程不会自动恢复。双击桌面“打开 AgentCost Lens 窗口”快捷方式即可——它会通过 [scripts/open_hud.pyw](../scripts/open_hud.pyw) 重新启动 HUD，并自动在后台启动当前会话的 5 秒同步 watcher（Windows 命名互斥量防止重复启动）。如果 `.agentcost-out/real/dsh.sqlite3` 丢失，快捷方式会先从本地 DSH 会话日志恢复导入再打开；旧账本不会因重启丢失。同步日志在 `.agentcost-out/real/sync.log`。
+
 ## 边界与注意事项
 
 - **真实 usage + 本地估算 Schema 的混合模式**：费用、Token、缓存来自真实 usage；工具 Schema 归属来自 DSH 日志，其 token 数是 heuristic-v2 估算（88 工具对照误差 +0.84%）。未采集系统提示、历史消息等上下文构成；`context_coverage` 仅约 5%，其余不要当作已测量内容。

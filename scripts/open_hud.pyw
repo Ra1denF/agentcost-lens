@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -100,17 +101,105 @@ def show_error(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _python(console: bool) -> Path:
+    candidate = ROOT / ".venv" / "Scripts" / ("python.exe" if console else "pythonw.exe")
+    if candidate.is_file():
+        return candidate
+    return Path(sys.executable)
+
+
+def _detached_flags() -> int:
+    if os.name != "nt":
+        return 0
+    return (
+        int(getattr(subprocess, "DETACHED_PROCESS", 0))
+        | int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        | int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    )
+
+
+def ensure_database(info: dict[str, object]) -> bool:
+    """Rebuild a missing real ledger from DSH session logs before opening."""
+
+    db = Path(str(info["db"]))
+    if db.is_file() and db.stat().st_size > 0:
+        return True
+    try:
+        db.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            str(_python(True)),
+            str(ROOT / "scripts" / "import_dsh_usage.py"),
+            "--db",
+            str(db),
+        ]
+        if info.get("session_id"):
+            command += ["--session", str(info["session_id"])]
+        completed = subprocess.run(
+            command,
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=180,
+            creationflags=0x08000000 if os.name == "nt" else 0,  # CREATE_NO_WINDOW
+            check=False,
+        )
+        return completed.returncode == 0 and db.is_file() and db.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def ensure_sync(info: dict[str, object]) -> bool:
+    """Start a detached usage watcher; a Windows mutex suppresses duplicates."""
+
+    if not info.get("session_id"):
+        return False
+    command = [
+        str(_python(False)),
+        str(ROOT / "scripts" / "import_dsh_usage.py"),
+        "--db",
+        str(info["db"]),
+        "--session",
+        str(info["session_id"]),
+        "--watch",
+        "5",
+    ]
+    try:
+        log_path = Path(str(info["db"])).expanduser().parent / "sync.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        environment = dict(os.environ)
+        environment["PYTHONIOENCODING"] = "utf-8"
+        with open(log_path, "ab", buffering=0) as log:
+            subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                close_fds=True,
+                creationflags=_detached_flags(),
+                env=environment,
+            )
+        return True
+    except Exception:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="打开或唤起 AgentCost Lens 悬浮窗")
     parser.add_argument("--config", default=str(LAUNCH_CONFIG))
     parser.add_argument("--session", help="override the session filter")
     parser.add_argument("--interval", type=float, default=10.0)
     parser.add_argument("--dry-run", action="store_true", help="print resolved options and exit")
+    parser.add_argument("--no-sync", action="store_true", help="只打开窗口，不自动启动 usage 同步")
     args = parser.parse_args(argv)
     command, info = resolve_options(Path(args.config).expanduser(), args.session, args.interval)
     if args.dry_run:
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0
+    if not args.no_sync:
+        ensure_database(info)
+        ensure_sync(info)
     if activate_existing_window():
         return 0
     from agentcost_lens.cli import main as cli_main

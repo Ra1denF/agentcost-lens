@@ -2,7 +2,7 @@
 
 **本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> v0.8.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
+> v0.8.1 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
 AgentCost Lens 回答三个具体问题：
 
@@ -437,11 +437,12 @@ python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices exam
 **手动打开 / 唤起窗口（桌面快捷方式）**
 
 - Windows 桌面已创建快捷方式 **`打开 AgentCost Lens 窗口.lnk`**（使用 [docs/agentcost-lens.ico](docs/agentcost-lens.ico) 图标）。它通过 `.venv\Scripts\pythonw.exe` 无控制台运行 [scripts/open_hud.pyw](scripts/open_hud.pyw)。
-- 没打开时：点击即按真实 DSH 模式启动当前会话的 CNY 悬浮窗。
-- 已打开时：点击只把现有窗口恢复到桌面最上层，不会重复启动第二份 HUD。
+- 没打开时：点击即按真实 DSH 模式启动当前会话的 CNY 悬浮窗，并**自动确保每 5 秒的 DSH usage 同步进程在后台运行**（pythonw 无控制台，不需要另开终端）。同步日志追加到 `.agentcost-out/real/sync.log`。
+- 已打开时：点击把现有窗口恢复到桌面最上层，同时检查/确保同步进程存在，不会重复启动第二份 HUD 或第二份同步（Windows 命名互斥量防重）。
+- 重启电脑 / DSH 后：后台 job 不会自行恢复；双击快捷方式会重新拉起真实账本同步并显示数据。若数据库文件不存在，会先按 DSH 会话日志执行一次恢复导入。历史记录在 `.agentcost-out/real/dsh.sqlite3` 中，不会因重启丢失。
 - 目标会话 / 数据库 / 价格表保存在 `.agentcost-out/real/hud-launch.json`：`scripts/import_dsh_usage.py --session ... --watch` 启动时会自动写入当前会话；如果从 DSH 终端手动运行，`DSH_SESSION_ID` 优先。默认回退为真实库 `.agentcost-out/real/dsh.sqlite3` 与 `prices/deepseek-cn.toml`。
 - 检查解析结果：`.venv\Scripts\python.exe scripts\open_hud.pyw --dry-run`。也可在项目目录运行 `.venv\Scripts\pythonw.exe scripts\open_hud.pyw` 手动启动。
-- 实机验证：通过该快捷方式启动后只出现 1 个置顶 HUD；再次运行启动器立即退出（退出码 0）并复用同一窗口，窗口数仍为 1。
+- 实机验证：通过该快捷方式启动后只有 1 个置顶 HUD，后台自动启动同步（实际从 549 条追到 571+ 条并与 ledger 对齐）；再次运行启动器不会新增 HUD/同步进程。关闭 HUD 后后台同步仍存活并继续更新；重启后再次双击可恢复。
 
 ---
 
@@ -750,7 +751,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 | M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
 | M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
 | M3 可选增强 | 完成 | 零依赖本地 Dashboard、桌面悬浮窗（默认每 10 秒自动刷新）、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
-| M4 发布打磨 | 完成（v0.8.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费与缓存结构参考模式、桌面手动启动入口；未发布到 PyPI |
+| M4 发布打磨 | 完成（v0.8.1） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费与缓存结构参考模式、桌面手动启动入口（自动恢复同步）；未发布到 PyPI |
 
 后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
 
