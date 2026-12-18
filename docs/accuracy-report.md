@@ -104,7 +104,7 @@ demo 中 `sess-report-0412` 的请求缺少 usage，是实际走 tokenizer 估�
 | 默认 tokenizer 相对本地 32K BPE 的误差 | 已量化，见上表 | `scripts/verify_accuracy.py` 可复现；v2 在 Schema / 英文主样本上多数误差 <10%，中文/其他模型存在更高误差 |
 | OpenAI cl100k/o200k 等模型专属 tokenizer 误差 | **未确认** | 本机无 tiktoken 可用词表，无法离线对照；应显式启用 tiktoken 或自定义 tokenizer |
 | 本地小模型 / Ollama 原生 usage | 仅用假模型验证字段与护栏 | 未接真实权重；`ok_estimated` 状态会在引擎无 usage 时使用本地 tokenizer，其准确性受上表约束 |
-| 确定性计算复现 | 可确认 | 112 个测试全通过；同一输入与 tokenizer 输出一致；无模型参与统计 |
+| 确定性计算复现 | 可确认 | 113 个测试全通过；同一输入与 tokenizer 输出一致；无模型参与统计 |
 
 ## 复现方式
 

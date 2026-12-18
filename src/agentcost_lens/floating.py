@@ -104,6 +104,25 @@ def format_cost(value: Any, currency: str = "USD") -> str:
     return f"{number:,.6f} {currency}"
 
 
+def _compact_cost(value: Any, currency: str = "USD") -> str:
+    """Short cost for the docked minimized pill."""
+
+    if value is None:
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(number):
+        return "—"
+    code = str(currency).upper()
+    if code == "USD":
+        return f"${number:,.2f}" if abs(number) >= 0.01 else f"${number:.4f}"
+    if code in {"CNY", "RMB"}:
+        return f"¥{number:,.2f}" if abs(number) >= 0.01 else f"¥{number:.4f}"
+    return f"{number:,.2f} {currency}"
+
+
 def _shorten(text: str, limit: int) -> str:
     text = " ".join(str(text).split())
     if len(text) <= limit:
@@ -534,6 +553,10 @@ class FloatingWindow:
         self._has_snapshot = False
         self._last_snapshot: FloatingSnapshot | None = None
         self._session_menu: Any | None = None
+        self.minimized = False
+        self._hover_expanded = False
+        self._dock_corner = ("e", "n")
+        self._mini_poll_id: str | None = None
         self._view = floating_view(FloatingSnapshot(), interval_seconds=self.interval_seconds)
         self._fatal_error: str | None = None
         try:
@@ -542,6 +565,10 @@ class FloatingWindow:
             raise FloatingWindowUnavailable(f"无法创建桌面悬浮窗（需要可用的图形桌面）: {exc}") from exc
         self.root.withdraw()
         self.vars = {key: tk.StringVar(master=self.root, value=self._view.get(key, "")) for key in VIEW_KEYS}
+        self.mini_vars = {
+            "cost": tk.StringVar(master=self.root, value="—"),
+            "summary": tk.StringVar(master=self.root, value="暂无数据"),
+        }
         self.root.title("AgentCost Lens")
         self.root.overrideredirect(True)
         try:
@@ -607,6 +634,7 @@ class FloatingWindow:
             highlightbackground=self.BORDER,
             bd=0,
         )
+        self.outer = outer
         outer.pack(fill="both", expand=True)
 
         header = tk.Frame(outer, bg=self.BG)
@@ -666,6 +694,8 @@ class FloatingWindow:
         self.close_button.pack(side="right", padx=(px(3), 0))
         self.refresh_button = self._make_button(header, "刷新", self.request_refresh)
         self.refresh_button.pack(side="right")
+        self.minimize_button = self._make_button(header, "–", self.minimize_hud)
+        self.minimize_button.pack(side="right", padx=(0, px(2)))
         for widget in (header, logo, title, self.badge_label):
             self._bind_drag(widget)
         self._draw_toggle()
@@ -767,6 +797,153 @@ class FloatingWindow:
             font=self.fonts["tiny"],
             anchor="e",
         ).pack(side="right")
+        self._build_mini_ui()
+
+    def _build_mini_ui(self) -> None:
+        """Two compact layouts: a tiny corner pill and its hover-expanded bar."""
+
+        tk = self.tk
+        px = self._px
+        self.mini_pill = tk.Frame(
+            self.root,
+            bg=self.BG,
+            highlightthickness=px(1),
+            highlightbackground=self.BORDER,
+            bd=0,
+            cursor="hand2",
+        )
+        self._mini_pill_dot = tk.Canvas(
+            self.mini_pill,
+            width=px(9),
+            height=px(9),
+            bg=self.BG,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._mini_pill_dot_item = self._mini_pill_dot.create_oval(
+            px(1), px(1), px(8), px(8), fill=self.LIME, outline=""
+        )
+        self._mini_pill_dot.pack(side="left", padx=(px(8), px(5)), pady=px(6))
+        pill_cost = tk.Label(
+            self.mini_pill,
+            textvariable=self.mini_vars["cost"],
+            bg=self.BG,
+            fg=self.LIME,
+            font=self.fonts["value"],
+            bd=0,
+            cursor="hand2",
+        )
+        pill_cost.pack(side="left")
+        pill_hint = tk.Label(
+            self.mini_pill,
+            text="▸",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            bd=0,
+            cursor="hand2",
+        )
+        pill_hint.pack(side="left", padx=(px(3), px(7)))
+        for widget in (self.mini_pill, self._mini_pill_dot, pill_cost, pill_hint):
+            widget.bind("<Button-1>", lambda _event: self.restore_hud())
+
+        self.mini_bar = tk.Frame(
+            self.root,
+            bg=self.BG,
+            highlightthickness=px(1),
+            highlightbackground=self.BORDER,
+            bd=0,
+            cursor="hand2",
+        )
+        self._mini_bar_dot = tk.Canvas(
+            self.mini_bar,
+            width=px(9),
+            height=px(9),
+            bg=self.BG,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._mini_bar_dot_item = self._mini_bar_dot.create_oval(
+            px(1), px(1), px(8), px(8), fill=self.LIME, outline=""
+        )
+        self._mini_bar_dot.pack(side="left", padx=(px(8), px(5)), pady=px(6))
+        mini_brand = tk.Label(
+            self.mini_bar,
+            text="AgentCost Lens",
+            bg=self.BG,
+            fg=self.INK,
+            font=self.fonts["badge"],
+            bd=0,
+            cursor="hand2",
+        )
+        mini_brand.pack(side="left", padx=(0, px(8)))
+        bar_cost = tk.Label(
+            self.mini_bar,
+            textvariable=self.mini_vars["cost"],
+            bg=self.BG,
+            fg=self.LIME,
+            font=self.fonts["value"],
+            bd=0,
+            cursor="hand2",
+        )
+        bar_cost.pack(side="left", padx=(0, px(10)))
+        bar_summary = tk.Label(
+            self.mini_bar,
+            textvariable=self.mini_vars["summary"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            bd=0,
+            cursor="hand2",
+        )
+        bar_summary.pack(side="left")
+        bar_expand = tk.Label(
+            self.mini_bar,
+            text="展开 ▸",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            bd=0,
+            cursor="hand2",
+        )
+        bar_expand.pack(side="left", padx=(px(8), px(8)))
+        for widget in (
+            self.mini_bar,
+            self._mini_bar_dot,
+            mini_brand,
+            bar_cost,
+            bar_summary,
+            bar_expand,
+        ):
+            widget.bind("<Button-1>", lambda _event: self.restore_hud())
+
+    def _set_mini_dot(self, color: str) -> None:
+        for canvas, item in (
+            (getattr(self, "_mini_pill_dot", None), getattr(self, "_mini_pill_dot_item", None)),
+            (getattr(self, "_mini_bar_dot", None), getattr(self, "_mini_bar_dot_item", None)),
+        ):
+            if canvas is None or item is None:
+                continue
+            try:
+                canvas.itemconfigure(item, fill=color)
+            except Exception:
+                pass
+
+    def _update_mini_view(self, snapshot: FloatingSnapshot) -> None:
+        cost = _compact_cost(snapshot.estimated_cost, snapshot.currency) if snapshot.requests else "—"
+        self.mini_vars["cost"].set(cost)
+        if not snapshot.requests:
+            self.mini_vars["summary"].set("暂无数据")
+            return
+        parts: list[str] = []
+        if snapshot.cache_hit_rate is not None:
+            parts.append(f"缓存 {_format_pct(snapshot.cache_hit_rate)}")
+        if snapshot.context_total > 0 or snapshot.tool_schema_tokens > 0:
+            parts.append(f"未用 {_format_pct(snapshot.context_waste_rate)}")
+        parts.append(f"{snapshot.requests} 次")
+        self.mini_vars["summary"].set(" · ".join(parts))
 
     def _make_button(self, parent: Any, text: str, command: Callable[[], None], *, close: bool = False) -> Any:
         tk = self.tk
@@ -856,6 +1033,14 @@ class FloatingWindow:
         if self._closed:
             return
         self.root.update_idletasks()
+        if self.minimized:
+            frame = self.mini_bar if self._hover_expanded else self.mini_pill
+            width = max(1, frame.winfo_reqwidth())
+            height = max(1, frame.winfo_reqheight())
+            x, y = self._corner_xy(width, height, self._px(10))
+            self._pos_x, self._pos_y = x, y
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+            return
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
         width = max(self._px(self.WIDTH_PX), self.root.winfo_reqwidth())
@@ -867,6 +1052,117 @@ class FloatingWindow:
         self._pos_x = min(max(self._pos_x, 0), max(screen_w - width, 0))
         self._pos_y = min(max(self._pos_y, 0), max(screen_h - height, 0))
         self.root.geometry(f"{width}x{height}+{self._pos_x}+{self._pos_y}")
+
+    def _work_area(self) -> tuple[int, int, int, int]:
+        """Usable screen rectangle (excludes taskbar on Windows)."""
+
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+
+                rect = wintypes.RECT()
+                # SPI_GETWORKAREA = 0x0030
+                if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                    if rect.right > rect.left and rect.bottom > rect.top:
+                        return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        except Exception:
+            pass
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _nearest_corner(self) -> tuple[str, str]:
+        left, top, right, bottom = self._work_area()
+        center_x = self.root.winfo_rootx() + self.root.winfo_width() / 2.0
+        center_y = self.root.winfo_rooty() + self.root.winfo_height() / 2.0
+        horizontal = "w" if center_x < (left + right) / 2.0 else "e"
+        vertical = "n" if center_y < (top + bottom) / 2.0 else "s"
+        return horizontal, vertical
+
+    def _corner_xy(self, width: int, height: int, margin: int) -> tuple[int, int]:
+        left, top, right, bottom = self._work_area()
+        horizontal, vertical = self._dock_corner
+        x = left + margin if horizontal == "w" else right - width - margin
+        y = top + margin if vertical == "n" else bottom - height - margin
+        x = max(left, min(x, max(left, right - width)))
+        y = max(top, min(y, max(top, bottom - height)))
+        return int(x), int(y)
+
+    # -- minimize / dock and hover-expand ---------------------------------
+    def minimize_hud(self) -> None:
+        if self._closed or self.minimized:
+            return
+        self._dock_corner = self._nearest_corner()
+        self.minimized = True
+        self._hover_expanded = False
+        self.outer.pack_forget()
+        self.mini_pill.pack(fill="both", expand=True)
+        if self._last_snapshot is not None:
+            self._update_mini_view(self._last_snapshot)
+        self._fit_height()
+        self._start_mini_poll()
+
+    def restore_hud(self) -> None:
+        if self._closed or not self.minimized:
+            return
+        self._cancel_mini_poll()
+        self.minimized = False
+        self._hover_expanded = False
+        self.mini_pill.pack_forget()
+        self.mini_bar.pack_forget()
+        self.outer.pack(fill="both", expand=True)
+        self.root.update_idletasks()
+        width = max(self._px(self.WIDTH_PX), self.root.winfo_reqwidth())
+        height = self.root.winfo_reqheight()
+        self._pos_x, self._pos_y = self._corner_xy(width, height, self._px(16))
+        self._positioned = True
+        self._fit_height()
+
+    def _set_mini_hover(self, expanded: bool) -> None:
+        if self._closed or not self.minimized or expanded == self._hover_expanded:
+            return
+        self._hover_expanded = expanded
+        if expanded:
+            self.mini_pill.pack_forget()
+            self.mini_bar.pack(fill="both", expand=True)
+        else:
+            self.mini_bar.pack_forget()
+            self.mini_pill.pack(fill="both", expand=True)
+        self._fit_height()
+
+    def _start_mini_poll(self) -> None:
+        self._cancel_mini_poll()
+        try:
+            self._mini_poll_id = self.root.after(150, self._poll_mini_hover)
+        except Exception:
+            self._mini_poll_id = None
+
+    def _cancel_mini_poll(self) -> None:
+        if self._mini_poll_id is not None:
+            try:
+                self.root.after_cancel(self._mini_poll_id)
+            except Exception:
+                pass
+            self._mini_poll_id = None
+
+    def _poll_mini_hover(self) -> None:
+        self._mini_poll_id = None
+        if self._closed or not self.minimized:
+            return
+        try:
+            pointer_x, pointer_y = self.root.winfo_pointerxy()
+            x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+            inside = x <= pointer_x < x + self.root.winfo_width() and y <= pointer_y < y + self.root.winfo_height()
+            if inside and not self._hover_expanded:
+                self._set_mini_hover(True)
+            elif not inside and self._hover_expanded:
+                self._set_mini_hover(False)
+        except Exception:
+            pass
+        if not self._closed and self.minimized:
+            try:
+                self._mini_poll_id = self.root.after(120, self._poll_mini_hover)
+            except Exception:
+                self._mini_poll_id = None
 
     def _bind_drag(self, widget: Any) -> None:
         widget.bind("<ButtonPress-1>", self._on_drag_start)
@@ -966,6 +1262,8 @@ class FloatingWindow:
             self._set_view(self._view)
             degraded = bool(self._last_snapshot.degraded)
             self._set_dot(self.AMBER if (self._capture_enabled is False or degraded) else self.GREEN)
+            self._update_mini_view(self._last_snapshot)
+            self._set_mini_dot(self.AMBER if (self._capture_enabled is False or degraded) else self.GREEN)
             self._set_badge_mode(degraded=degraded)
             self._fit_height()
         else:
@@ -1144,7 +1442,10 @@ class FloatingWindow:
             self._view = floating_view(snapshot, interval_seconds=self.interval_seconds)
             self._set_view(self._view)
             self._draw_toggle()
-            self._set_dot(self.AMBER if (snapshot.degraded or not snapshot.capture_enabled) else self.GREEN)
+            dot_color = self.AMBER if (snapshot.degraded or not snapshot.capture_enabled) else self.GREEN
+            self._set_dot(dot_color)
+            self._set_mini_dot(dot_color)
+            self._update_mini_view(snapshot)
             self._set_badge_mode(degraded=snapshot.degraded)
             self._fit_height()
         self._schedule_next()
@@ -1180,6 +1481,7 @@ class FloatingWindow:
         self.vars["footer_ok"].set(prefix + short)
         # Keep the last good numbers visible; only the status turns warning-colored.
         self._set_dot(self.RED)
+        self._set_mini_dot(self.RED)
         self._set_badge_mode(degraded=bool(self._last_snapshot and self._last_snapshot.degraded), error=True)
         self._fit_height()
 
@@ -1191,6 +1493,7 @@ class FloatingWindow:
             return
         self._closed = True
         self._cancel_timer()
+        self._cancel_mini_poll()
         if self._poll_id is not None:
             try:
                 self.root.after_cancel(self._poll_id)

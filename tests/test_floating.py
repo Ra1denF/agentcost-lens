@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agentcost_lens.cli import build_parser, main
 from agentcost_lens.config import load_config
@@ -462,6 +463,69 @@ class FloatingModelTests(unittest.TestCase):
                 json.loads((self.root / "hud-launch.json").read_text(encoding="utf-8"))["session_id"], ""
             )
             # Let forced refreshes finish before temp-dir cleanup on Windows.
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and window._refreshing:
+                window.root.update()
+                time.sleep(0.01)
+        finally:
+            window.close()
+            time.sleep(0.1)
+
+    def test_minimize_docks_to_corner_and_hover_expands_compact_bar(self) -> None:
+        try:
+            window = FloatingWindow(FloatingModel(self.config), interval_seconds=10.0, auto_start=False)
+        except FloatingWindowUnavailable as exc:
+            self.skipTest(f"desktop Tk unavailable: {exc}")
+        try:
+            window.root.withdraw()
+            window.start()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and window.vars["cost"].get() == "—":
+                window.root.update()
+                time.sleep(0.01)
+            # The visible full HUD has a minimize button next to refresh.
+            self.assertEqual(window.minimize_button.cget("text"), "–")
+
+            window.minimize_hud()
+            self.assertTrue(window.minimized)
+            self.assertEqual(window.outer.winfo_manager(), "")
+            self.assertEqual(window.mini_pill.winfo_manager(), "pack")
+            self.assertEqual(window.mini_bar.winfo_manager(), "")
+            self.assertEqual(window.mini_vars["cost"].get(), "$0.03")
+            self.assertIn("11 次", window.mini_vars["summary"].get())
+            left, top, right, bottom = window._work_area()
+            self.assertGreaterEqual(window._pos_x, left)
+            self.assertLessEqual(window._pos_x, right)
+            self.assertGreaterEqual(window._pos_y, top)
+            self.assertLessEqual(window._pos_y, bottom)
+            self.assertIn(window._dock_corner[0], {"w", "e"})
+            self.assertIn(window._dock_corner[1], {"n", "s"})
+
+            window._cancel_mini_poll()
+            probe_x = int(window._pos_x) + 1
+            probe_y = int(window._pos_y) + 1
+            with mock.patch.object(window.root, "winfo_pointerxy", return_value=(probe_x, probe_y)), \
+                    mock.patch.object(window.root, "winfo_rootx", return_value=int(window._pos_x)), \
+                    mock.patch.object(window.root, "winfo_rooty", return_value=int(window._pos_y)), \
+                    mock.patch.object(window.root, "winfo_width", return_value=100), \
+                    mock.patch.object(window.root, "winfo_height", return_value=30):
+                window._poll_mini_hover()
+            self.assertTrue(window._hover_expanded)
+            self.assertEqual(window.mini_bar.winfo_manager(), "pack")
+            self.assertEqual(window.mini_pill.winfo_manager(), "")
+
+            window._cancel_mini_poll()
+            with mock.patch.object(window.root, "winfo_pointerxy", return_value=(-9999, -9999)):
+                window._poll_mini_hover()
+            self.assertFalse(window._hover_expanded)
+            self.assertEqual(window.mini_pill.winfo_manager(), "pack")
+
+            window.restore_hud()
+            self.assertFalse(window.minimized)
+            self.assertEqual(window.outer.winfo_manager(), "pack")
+            self.assertEqual(window.mini_pill.winfo_manager(), "")
+            self.assertEqual(window.mini_bar.winfo_manager(), "")
+            self.assertEqual(window.vars["cost"].get(), "$0.0267")
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and window._refreshing:
                 window.root.update()
