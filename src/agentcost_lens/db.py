@@ -182,10 +182,11 @@ def _cutoff_iso(at_timestamp: str, window_seconds: float) -> str:
 
 
 class Database:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, initialize: bool = True) -> None:
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+        if initialize:
+            self._initialize()
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

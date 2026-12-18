@@ -2,7 +2,7 @@
 
 **本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> v0.1.0 MVP · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
+> v0.2.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
 AgentCost Lens 回答三个具体问题：
 
@@ -10,7 +10,7 @@ AgentCost Lens 回答三个具体问题：
 2. 请求中注入了多少 **工具 Schema**，其中有多少注入后从未被调用？
 3. 重试、循环、缓存和本地推理各占多少，**插件自身**又增加了多少开销？
 
-所有 Token、费用、占比和节省项都由确定性代码计算（供应商 usage、本地 tokenizer、运行时 hook 与纯规则聚合）。**统计不依赖生成模型自报，也不会让模型在回答里附带 Token 数字。** 可选本地小模型只生成不与统计混用的建议摘要，默认关闭。
+所有 Token、费用、占比和节省项都由确定性代码计算（供应商 usage、本地 tokenizer、运行时 hook 与纯规则聚合）。**统计不依赖生成模型自报，也不会让模型在回答里附带 Token 数字。** 可选本地小模型只生成不与统计混用的建议摘要，默认关闭。除 CLI 与本地 Web Dashboard 外，还提供一个**原生桌面置顶悬浮窗**，默认每 **10 秒**自动刷新。
 
 ![AgentCost Lens 本地 Dashboard](docs/dashboard.png)
 
@@ -29,7 +29,8 @@ AgentCost Lens 回答三个具体问题：
 | 默认不保存 prompt 全文 | 仅写元数据、长度、Token、HMAC 指纹与哈希；测试直接检查 SQLite 主文件与 WAL 不包含 prompt / response / 工具参数 / 密钥 |
 | 本地小模型增强可关闭且不阻塞主流程 | 默认 `enabled=false`；手动 `enrich` 才显式调用；自动模式仅在会话结束后由独立后台线程 + 有界队列执行；`tests/test_enrich.py` 用延迟 0.35s 的假模型验证 `on_session_end` 不等待 |
 | 自监控指标与降级策略 | `plugin_overhead_tokens`、`plugin_overhead_latency_ms`、`plugin_overhead_gpu_seconds`、`plugin_storage_mb`；存储 / 延迟 / 本地推理秒数 / 每日调用数 / 每日 Token 超限后自动降级为纯规则模式 |
-| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、86 个自动化测试 |
+| 桌面悬浮窗 | `agentcost floating`（别名 `float`）启动置顶无边框 HUD，默认每 10 秒自动刷新；展示费用、缓存读取/命中、Schema 占比/未用、重试循环、插件开销；支持会话/任务/模型筛选；`tests/test_floating.py` 覆盖数据刷新、格式和真实 Tk 定时器 |
+| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、98 个自动化测试 |
 
 技术栈说明：原建议中的 Typer/Rich、FastAPI 并非硬性要求。为了让 MVP 真正轻量、可完全离线运行，本项目只用 Python 标准库实现了 CLI（`argparse`）、本地 Web Dashboard（`http.server` + 内嵌 HTML/CSS/JS）和本地模型 HTTP 客户端；SQLite 也是标准库自带。保持模块边界清晰，后续可直接在 TypeScript/IDE 插件中复用 HTTP API 与报告 JSON。
 
@@ -45,6 +46,9 @@ AgentCost Lens 回答三个具体问题：
 cd agentcost-lens
 $env:PYTHONPATH = "src"
 python -m agentcost_lens demo --out-dir .agentcost-out
+
+# 启动置顶桌面悬浮窗（默认每 10 秒自动刷新；点 × 或按 Esc 关闭）
+python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml
 ```
 
 `python` 不可用时，把 `python` 换成 `py -3.11`。运行测试：
@@ -59,6 +63,7 @@ python -m unittest discover -s tests -v
 ```bash
 cd agentcost-lens
 PYTHONPATH=src python3 -m agentcost_lens demo --out-dir .agentcost-out
+PYTHONPATH=src python3 -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml
 PYTHONPATH=src python3 -m unittest discover -s tests -q
 ```
 
@@ -94,7 +99,7 @@ python -m pip install -e ".[dev,tiktoken]"
 - 本地 Ollama 推理算力合计 **10.20 s**（通过 `prompt_eval_duration + eval_duration` 或 `total_duration` 读取）。
 - 插件额外 API Token **0**，本地增强 Token 0，阻塞延迟为微秒级，SQLite 存储约 0.10 MB。
 
-Dashboard 中还有可切换的“按会话 / 按任务 / 按模型 / 按工具 / 请求明细”视图和筛选器。
+Dashboard 中还有可切换的“按会话 / 按任务 / 按模型 / 按工具 / 请求明细”视图和筛选器；桌面悬浮窗可直接置顶盯着同一组核心指标，默认每 10 秒刷新一次。
 
 ---
 
@@ -271,6 +276,7 @@ Ollama 原生响应示例（同一信封的 `response`）：
 | `agentcost proxy --upstream URL [--provider P] [--host H] [--port N]` | 启动 OpenAI 兼容旁路代理；默认 `127.0.0.1:8787` |
 | `agentcost dashboard [--host H] [--port N]` | 启动本地 Web Dashboard；默认 `127.0.0.1:8788` |
 | `agentcost dashboard-data [filters] [--output FILE]` | 不启动服务器，只输出 Dashboard 使用的完整报告 JSON |
+| `agentcost floating [--interval SECONDS] [filters]`（别名 `float`） | 启动桌面置顶悬浮窗；默认每 **10 秒**自动刷新，可加 `--session / --task / --model` 筛选 |
 | `agentcost status` | 数据库位置、请求/会话数、降级状态、最新自监控 |
 | `agentcost metrics [--json] [--history N]` | 查看累计插件开销与最近 N 条快照 |
 | `agentcost reset-degrade` | 显式清除自动降级状态（不清数据、不改配置）；若仍达上限会再次降级 |
@@ -302,6 +308,54 @@ Dashboard 提供：
 API：`GET /api/health`、`GET /api/meta`、`GET /api/report?session_id=&task_id=&model=`。HTML 设置了 CSP（`default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'`）、`nosniff`、`no-referrer`、`no-store`；所有报告派生字符串在写入 `innerHTML` 前通过 `esc()` 转义或使用 `textContent`。没有 HTML 表单提交或文件上传入口。
 
 Dashboard 在读取时重新运行确定性聚合；若价格表只更新了未用 Schema 的可节省估算，已保存的请求费用不会被重写（重新采集 / 重新导入才会按新价格计算）。数据库路径和价格文件路径由启动命令决定。
+
+---
+
+## 桌面悬浮窗（默认每 10 秒刷新）
+
+![AgentCost Lens 桌面悬浮窗](docs/floating-widget.png)
+
+悬浮窗使用 Python 标准库 Tkinter 实现，是一个**无边框、始终置顶**的本地桌面 HUD。启动后默认停靠屏幕右上角，直接读取与 CLI / Dashboard 相同的 SQLite 数据库和价格表，不会开启浏览器，也不会发起网络请求。
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml
+
+# 也可以按会话 / 任务 / 模型筛选，或临时调整刷新间隔
+python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices examples/prices.toml `
+  --session sess-refactor-0412 --interval 10
+```
+
+安装后命令为 `agentcost floating ...`，别名 `agentcost float ...`。参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--db FILE` / `--prices FILE` / `--config FILE` | 与其他命令相同，选择要观察的本地数据库与价格表 |
+| `--session S` / `--task T` / `--model M` | 仅显示匹配记录；窗口内“估算费用 · 会话 …”会标明筛选范围 |
+| `--interval SECONDS` | 自动刷新间隔，**默认 `10` 秒**；范围 `0.5–86400` 秒。非数字、`true`、NaN、∞ 或越界值会以退出码 2 拒绝 |
+
+**窗口内容**
+
+- 顶部：品牌与实时状态徽标（正常 `LIVE · 10s`；降级时 `已降级 · 纯规则`；刷新失败时 `同步异常`）、`刷新` 按钮、`×` 关闭按钮；
+- 估算费用主数字与“已定价 x/y · 估算费用，不是账单”，缺 usage 时显示估算请求数；未定价模型显示 `—` 而不是 $0；
+- 浅绿高亮条：未用工具 Schema 可节省上限与未使用 Token 数（未定价时提示“模型未定价”）；
+- 2×2 指标格：缓存读取占比 / 命中率、工具 Schema 占比 / 未用 Token / 占输入比例、重试/循环费用与占比、插件自身开销（额外 API Token 0、本地增强 Token、阻塞延迟）；
+- 底部：绿色状态点、`已更新 HH:MM:SS · 每 10 秒刷新`、`GPU x.xxxs · y.yyy MB`（累计本地推理秒数与数据库存储）。
+
+**刷新与交互行为**
+
+- 默认 `interval_seconds=10.0`，Tk 事件循环用 `after(10000, ...)` 调度下一次刷新；每次刷新**重新打开 SQLite 并重新读取价格表**，不使用内存缓存，因此代理 / hooks / 导入器写入的新请求会在下一次刷新时反映出来。
+- 数据读取在独立的 daemon 线程中完成，通过 `queue.Queue` + Tk `after(60ms)` 轮询结果；磁盘或数据库慢时窗口不会卡住。刷新按钮在读取期间变成 `…`，完成后恢复；下一次刷新从本次完成后重新计时，不会堆叠并发刷新（如果一次读取超过间隔，会延迟最多 0.5 秒再触发）。
+- **纯只读刷新路径**：HUD 不对数据库执行 schema 初始化、WAL 切换或任何写入，不会与正在运行的代理 / 导入器争抢写锁；若数据库文件尚不存在，窗口显示“暂无请求”，不创建文件，等采集开始后自动载入。
+- 拖拽标题栏空白处或品牌文字可移动窗口（限制在当前屏幕内）；`刷新` 立即手动刷新并重置计时；`×` 或 `Esc` 关闭并取消定时器。窗口位置不持久化，每次启动回到右上角。
+- 刷新失败时保留上次成功数据，仅将徽标改为“同步异常”、状态点转红并在底部显示截断后的错误摘要；下一周期会继续自动重试，恢复后自动清除错误状态。`已降级 · 纯规则` 时仍继续显示规则指标，不调用本地小模型。
+- 支持 Windows 高 DPI（启动时设置 DPI awareness；在 150% 缩放的 Windows 桌面实测渲染为 656×546 物理像素窗口，文字与布局完整）。
+
+**环境要求与验证**
+
+- Tkinter 属于 Python 标准库；Windows 官方 Python 3.11 自带（本机 `tk 8.6` 已验证）。Debian/Ubuntu 如果缺少 Tk 可安装 `python3-tk`。没有可用 Tk / 图形桌面时命令会给出明确中文错误并以退出码 2 结束，不会留下异常堆栈。
+- 自动化测试使用 0.5 秒间隔驱动**真实 Tk 事件循环**验证连续刷新与关闭；另外做了真实 10 秒刷新验收：HUD 显示 12 个请求 / `$0.0367`（更新于 10:06:56），在 10:07:00 向同一 SQLite 插入第 13 个请求，10:07:11 再截图时已显示 13 个请求 / `$0.0397`（更新于 10:07:06），无需手动刷新或重启。
+- 截图见 [docs/floating-widget.png](docs/floating-widget.png)（合成的 11 请求 demo 数据）。
 
 ---
 
@@ -340,7 +394,7 @@ python -m agentcost_lens enrich --db .agentcost-out/demo.sqlite3 --prices exampl
 
 - `enrichment.enabled` 默认 `false`、`auto_on_session_end` 默认 `false`。
 - **手动** `agentcost enrich` 是显式按需开启：不因 `enabled=false` 被拒，也不被采样率过滤，但仍受降级状态、每日调用上限、每日 Token 上限、GPU/存储/延迟护栏、每日调用预算、本地端点限制与超时约束。
-- **自动**只在 `enabled=true` 且 `auto_on_session_end=true` 时由内置代理进程的 `on_session_end` 通知；通知本身只做采样和入队，模型调用由 `EnrichmentService` 独立 daemon 线程执行。Python 嵌入方也可把自己的 `EnrichmentService` 作为 `Collector(..., enricher=service)` 传入。
+- **自动**只在 `enabled=true` 且 `auto_on_session_end=true` 时由内置代理进程的 `on_session_end` 通知；通知本身只把 `session_id` 放入内存有界队列，采样、降级检查、等待异步记录落盘和模型调用全部由 `EnrichmentService` 独立 daemon 线程执行。Python 嵌入方也可把自己的 `EnrichmentService` 作为 `Collector(..., enricher=service)` 传入。
 - 自动模式用密钥化的确定性采样：`HMAC-SHA256(fingerprint_key, "enrichment:" + session_id)` 映射到 `[0,1)`，小于 `sample_rate` 才运行。相同会话在相同数据库上可复现。手动触发不受采样率影响。
 - 每日计时按 **UTC 日期**；有效调用上限 = `min(enrichment.daily_limit, guardrails.max_daily_enrichment_calls)`。每次真实尝试（成功、估算成功、模型输出非法、HTTP 超时/失败）都计 1 次调用；成功响应即使输出非法也计入实际消耗的 Token。护栏跳过不会写模型运行行，也不消耗调用次数。
 - 达到任一上限后自动写入降级状态（纯规则模式），后续 `enrich` 返回 `degraded_rule_only` 跳过。`agentcost reset-degrade` 可以清除状态，但当天计数仍存在，因此再次调用还会被上限阻断，不会绕过护栏。
@@ -527,6 +581,7 @@ SQLite 使用 WAL 与 `busy_timeout=10000`；采集热路径仅在后台线程�
 - **导入器防御**：JSONL 单行默认上限 32 MiB；数值类型、布尔混淆、负数、超大值、非法时间戳都会被拒绝；SQLite 表 / 列名先经 schema 校验；导入错误不回显原行内容；元数据白名单过滤。
 - **代理防御**：默认仅 loopback 监听，无访问日志；捕获上限与严格 Content-Length / chunked 读取；请求头去除 AgentCost 跟踪头；响应头过滤逐跳头与 CR/LF 注入；仅捕获明确 LLM POST 路径；不在错误响应里泄漏上游正文或凭据；HTTPS 上游验证使用系统默认证书上下文。
 - **Dashboard 防御**：默认仅 loopback；只读本地 SQLite；内嵌脚本样式、无外部资源；CSP、`nosniff`、`no-referrer`、`no-store`；所有派生数据转义后进入 DOM；仅接受白名单筛选参数并限制长度。
+- **悬浮窗数据边界**：本地 Tkinter 小窗，仅对 SQLite 做只读查询并读取价格表，不访问网络、不写数据库、不开启浏览器；数据更新完全沿用后端的确定性聚合与脱敏元数据。刷新失败只保留上次数据显示状态错误，不记录正文或请求头。
 - **本地增强防御**：默认关闭；默认仅 loopback 端点、禁用环境代理/重定向；不发送原文；严格 JSON 输出校验与长度上限；限额与自动降级；摘要仅供人阅读，不参与任何计算。
 - **透明性**：报告注释、CLI 与 Dashboard 都会明确标注“估算”“不是账单”“模拟 / 上限口径”。
 
@@ -541,7 +596,7 @@ $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 ```
 
-当前共 **86 个测试**（约 27 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游与假本地模型服务器，不向真实 API 发送请求。
+当前共 **98 个测试**（约 33 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游、假本地模型服务器和真实 Tk 事件循环，不向真实 API 发送请求。
 
 | 测试文件 | 重点覆盖 |
 |---|---|
@@ -552,9 +607,10 @@ python -m unittest discover -s tests -v
 | `tests/test_reports.py` | 汇总指标公式、分层聚合可相加、零 Token 错误不虚增上下文浪费、工具均分归因、未定价模型不按 $0、规则发现、四种输出、CSV 数据集、空库与筛选、敏感内容不泄漏 |
 | `tests/test_cli.py` | demo 全流程与重复幂等、导入→筛选报告→导出、空库报告、init/status/metrics/reset-degrade、用户错误非零退出、Lens DB 复制、示例 SQLite 导入、dashboard-data |
 | `tests/test_dashboard.py` | 内嵌页面与安全头 / 无外部资源、health/meta/report API、筛选与参数校验、只读数据库不改变文件 |
+| `tests/test_floating.py` | 悬浮窗默认 10 秒间隔与参数校验、快照与完整报告一致、首屏文案、每次刷新重新读盘、会话筛选、空库与未定价/降级显示、刷新失败保留旧值、只读刷新不初始化库/不被活跃写事务阻塞、CLI 参数、真实 Tk 定时器连续刷新与关闭 |
 | `tests/test_enrich.py` | 手动 Ollama / llama.cpp 成功、仅聚合快照、缺失 usage 估算并标注、超时 / HTTP 失败 / 非法输出、日调用上限与 Token / GPU 预算自动降级、零调用上限、远程端点拒绝、采样确定性、自动服务不阻塞且先等异步记录落库、CLI 集成 |
 
-Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规则发现与上下文构成、工具视图切换和模型筛选（截图见 `docs/`）；JS 内嵌脚本经 Node 语法检查，浏览器控制台无错误。
+Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规则发现与上下文构成、工具视图切换和模型筛选（截图见 `docs/`）；JS 内嵌脚本经 Node 语法检查，浏览器控制台无错误。悬浮窗在 Windows 150% 缩放的本地桌面完成真实 Tk 渲染验证，并用“运行中向同一 SQLite 插入一条请求 → 不手动刷新、等待下一个 10 秒周期 → 数字与更新时间自动变化”的流程实测了定时刷新（截图见 [docs/floating-widget.png](docs/floating-widget.png)）。
 
 ---
 
@@ -565,8 +621,8 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 | M0 脚手架 | 完成 | 包结构、领域模型、配置、价格表、tokenizer、SQLite schema、测试基础 |
 | M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
 | M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
-| M3 可选增强 | 完成 | 零依赖本地 Dashboard、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
-| M4 发布打磨 | 完成（v0.1.0 MVP） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、最终回归与提交；未发布到 PyPI |
+| M3 可选增强 | 完成 | 零依赖本地 Dashboard、桌面悬浮窗（默认每 10 秒自动刷新）、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
+| M4 发布打磨 | 完成（v0.2.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、最终回归与提交；未发布到 PyPI |
 
 后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
 
@@ -581,6 +637,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 - 工具归因费用为均分口径，不是每个工具调用真实的边际成本；未使用 schema 可节省估算按基础输入单价，不建模缓存折扣与实际行为变化。
 - 本地小模型只提供摘要、异常解释、建议；不分类任务、不打上下文重要性分；自动会话结束触发仅在启用且由内置 proxy 进程或嵌入方传入 `EnrichmentService` 时生效，`import-log` 导入器不会自动调用模型。Dashboard 不内置手动 enrich 按钮，用 CLI。
 - 实时 Dashboard 在每次请求时重新聚合并读取当前 SQLite；海量历史数据（数十万请求）尚未做分页、归档或增量物化，可能变慢。CSV `requests` 与 JSON 含全量明细；Dashboard 请求表只显示最近 100 条。
+- 桌面悬浮窗依赖 Python 的 Tkinter 与可用图形桌面，当前只展示首屏核心指标，不包含规则发现全文、明细表或历史曲线；窗口位置每次启动回到右上角，不持久化；不支持点击穿透或系统托盘折叠。其只读刷新沿用报告聚合，因此在海量数据下同样可能随记录数增长而变慢。
 - 数据库无加密、无多租户、无用户认证；默认监听 loopback，若覆盖绑定地址请自行承担网络边界风险。
 - `demo` 中的内容、供应商名称与价格完全是合成演示，不代表真实产品价格或真实用户数据。
 
@@ -609,6 +666,7 @@ agentcost-lens/
 │  ├─ insights.py      纯规则可节省项
 │  ├─ reports.py       聚合、终端 / Markdown / JSON / CSV 报告
 │  ├─ dashboard.py     标准库本地只读 Dashboard（内嵌页面）
+│  ├─ floating.py      置顶桌面悬浮窗（Tkinter，默认每 10 秒只读刷新）
 │  ├─ enrich.py        可选本地 Ollama / llama.cpp 摘要与护栏
 │  ├─ cli.py           argparse CLI（python -m agentcost_lens 入口）
 │  ├─ data/            包内合成示例 JSONL / 示例价格
@@ -619,8 +677,8 @@ agentcost-lens/
 │  ├─ app_logs.sqlite3                        SQLite logs 表示例
 │  └─ config.toml                             完整配置模板
 ├─ scripts/generate_examples.py               可复现生成示例 JSONL / SQLite
-├─ docs/dashboard.png, docs/dashboard-findings.png
-└─ tests/                                     8 个 unittest 文件，共 86 个测试
+├─ docs/dashboard.png, docs/dashboard-findings.png, docs/floating-widget.png
+└─ tests/                                     9 个 unittest 文件，共 98 个测试
 ```
 
 ---

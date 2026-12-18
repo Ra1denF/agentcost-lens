@@ -1,0 +1,967 @@
+"""Always-on-top desktop HUD for AgentCost Lens.
+
+The widget is intentionally implemented with the standard-library Tkinter
+toolkit (no Electron, no CDN, no network). It reads the same local SQLite
+database as the CLI/Dashboard and polls it every 10 seconds by default. Data
+loading runs on a small background thread so a slow disk never freezes the UI.
+"""
+
+from __future__ import annotations
+
+import math
+import queue
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from .config import LensConfig
+from .db import Database
+from .models import now_iso
+from .pricing import PriceTable
+from .reports import build_report
+from .tokens import get_tokenizer
+
+DEFAULT_REFRESH_INTERVAL_SECONDS = 10.0
+MIN_REFRESH_INTERVAL_SECONDS = 0.5
+MAX_REFRESH_INTERVAL_SECONDS = 86_400.0
+
+VIEW_KEYS = (
+    "badge",
+    "cost_label",
+    "cost",
+    "cost_sub",
+    "savings",
+    "cache_value",
+    "cache_sub",
+    "schema_value",
+    "schema_sub",
+    "retry_value",
+    "retry_sub",
+    "plugin_value",
+    "plugin_sub",
+    "footer_ok",
+    "footer_right",
+)
+
+
+class FloatingWindowUnavailable(ValueError):
+    """Raised when no usable desktop/Tk environment is available."""
+
+
+def validate_refresh_interval(seconds: Any) -> float:
+    if isinstance(seconds, bool):
+        raise ValueError("悬浮窗刷新间隔必须是数字（秒）")
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("悬浮窗刷新间隔必须是数字（秒）") from exc
+    if not math.isfinite(value) or value < MIN_REFRESH_INTERVAL_SECONDS or value > MAX_REFRESH_INTERVAL_SECONDS:
+        raise ValueError(
+            f"悬浮窗刷新间隔必须在 {MIN_REFRESH_INTERVAL_SECONDS:g} 到 "
+            f"{MAX_REFRESH_INTERVAL_SECONDS:g} 秒之间"
+        )
+    return value
+
+
+def _format_interval(seconds: float) -> str:
+    value = float(seconds)
+    if value == int(value):
+        return str(int(value))
+    return f"{value:g}"
+
+
+def _format_int(value: Any) -> str:
+    return f"{int(value or 0):,}"
+
+
+def _format_pct(value: Any) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value) * 100:.1f}%"
+
+
+def format_cost(value: Any, currency: str = "USD") -> str:
+    if value is None:
+        return "—"
+    number = float(value)
+    if not math.isfinite(number):
+        return "—"
+    if str(currency).upper() == "USD":
+        if abs(number) >= 1:
+            return f"${number:,.2f}"
+        if abs(number) >= 0.01:
+            return f"${number:,.4f}"
+        if abs(number) >= 0.000001:
+            return f"${number:.6f}"
+        return f"${number:.8f}"
+    return f"{number:,.6f} {currency}"
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 0)] + "…"
+
+
+def floating_scope_label(
+    session_id: str | None = None,
+    task_id: str | None = None,
+    model: str | None = None,
+) -> str:
+    parts: list[str] = []
+    if session_id:
+        parts.append("会话 " + _shorten(session_id, 18))
+    if task_id:
+        parts.append("任务 " + _shorten(task_id, 14))
+    if model:
+        parts.append("模型 " + _shorten(model, 18))
+    return _shorten(" · ".join(parts), 46) if parts else "全部记录"
+
+
+@dataclass(frozen=True, slots=True)
+class FloatingSnapshot:
+    """Small immutable projection of a full local report for the HUD."""
+
+    requests: int = 0
+    priced_requests: int = 0
+    unpriced_requests: int = 0
+    estimated_usage_requests: int = 0
+    estimated_cost: float = 0.0
+    currency: str = "USD"
+    cache_read_tokens: int = 0
+    cache_read_share: float | None = None
+    cache_hit_rate: float | None = None
+    tool_schema_tokens: int = 0
+    tool_schema_token_share: float | None = None
+    unused_tool_schema_tokens: int = 0
+    unused_schema_token_share: float | None = None
+    context_waste_rate: float | None = None
+    unused_schema_cost_estimate: float | None = None
+    retry_loop_requests: int = 0
+    retry_requests: int = 0
+    loop_requests: int = 0
+    retry_loop_cost: float = 0.0
+    retry_loop_cost_share: float | None = None
+    priced_retry_loop_requests: int = 0
+    plugin_overhead_tokens: float = 0.0
+    plugin_overhead_latency_ms: float = 0.0
+    plugin_overhead_gpu_seconds: float = 0.0
+    plugin_storage_mb: float = 0.0
+    dropped_events: int = 0
+    degraded: bool = False
+    degrade_reason: str | None = None
+    generated_at: str = ""
+    session_id: str | None = None
+    task_id: str | None = None
+    model: str | None = None
+
+    @classmethod
+    def from_report(cls, report: Mapping[str, Any]) -> "FloatingSnapshot":
+        totals = report.get("totals", {}) or {}
+        monitor = report.get("self_monitor", {}) or {}
+        filters = report.get("filters", {}) or {}
+
+        def opt_float(value: Any) -> float | None:
+            return None if value is None else float(value)
+
+        return cls(
+            requests=int(totals.get("requests", 0) or 0),
+            priced_requests=int(totals.get("priced_requests", 0) or 0),
+            unpriced_requests=int(totals.get("unpriced_requests", 0) or 0),
+            estimated_usage_requests=int(totals.get("estimated_usage_requests", 0) or 0),
+            estimated_cost=float(totals.get("estimated_cost", 0.0) or 0.0),
+            currency=str(report.get("currency", "USD") or "USD"),
+            cache_read_tokens=int(totals.get("cache_read_tokens", 0) or 0),
+            cache_read_share=opt_float(totals.get("cache_read_share")),
+            cache_hit_rate=opt_float(totals.get("cache_hit_rate")),
+            tool_schema_tokens=int(totals.get("tool_schema_tokens", 0) or 0),
+            tool_schema_token_share=opt_float(totals.get("tool_schema_token_share")),
+            unused_tool_schema_tokens=int(totals.get("unused_tool_schema_tokens", 0) or 0),
+            unused_schema_token_share=opt_float(totals.get("unused_schema_token_share")),
+            context_waste_rate=opt_float(totals.get("context_waste_rate")),
+            unused_schema_cost_estimate=opt_float(totals.get("unused_schema_cost_estimate")),
+            retry_loop_requests=int(totals.get("retry_loop_requests", 0) or 0),
+            retry_requests=int(totals.get("retry_requests", 0) or 0),
+            loop_requests=int(totals.get("loop_requests", 0) or 0),
+            retry_loop_cost=float(totals.get("retry_loop_cost", 0.0) or 0.0),
+            retry_loop_cost_share=opt_float(totals.get("retry_loop_cost_share")),
+            priced_retry_loop_requests=int(totals.get("priced_retry_loop_requests", 0) or 0),
+            plugin_overhead_tokens=float(monitor.get("plugin_overhead_tokens", 0.0) or 0.0),
+            plugin_overhead_latency_ms=float(monitor.get("plugin_overhead_latency_ms", 0.0) or 0.0),
+            plugin_overhead_gpu_seconds=float(monitor.get("plugin_overhead_gpu_seconds", 0.0) or 0.0),
+            plugin_storage_mb=float(monitor.get("plugin_storage_mb", 0.0) or 0.0),
+            dropped_events=int(monitor.get("dropped_events", 0) or 0),
+            degraded=bool(monitor.get("degraded", False)),
+            degrade_reason=monitor.get("degrade_reason"),
+            generated_at=str(report.get("generated_at", "") or ""),
+            session_id=filters.get("session_id"),
+            task_id=filters.get("task_id"),
+            model=filters.get("model"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def load_floating_snapshot(
+    config: LensConfig,
+    *,
+    session_id: str | None = None,
+    task_id: str | None = None,
+    model: str | None = None,
+) -> FloatingSnapshot:
+    """Read fresh metadata from disk. Safe to call on every refresh tick."""
+
+    prices = (
+        PriceTable.from_toml(config.prices_path)
+        if config.prices_path is not None
+        else PriceTable(source="no-prices")
+    )
+    # The HUD is a pure reader. Never run schema/WAL initialization here: an
+    # existing writer (proxy/import) could briefly hold a lock, and re-running
+    # PRAGMA journal_mode/DDL every 10s would stall the refresh unnecessarily.
+    db_path = Path(config.db_path)
+    if not db_path.exists():
+        return FloatingSnapshot(
+            generated_at=now_iso(),
+            currency=prices.currency,
+            session_id=session_id,
+            task_id=task_id,
+            model=model,
+        )
+    db = Database(db_path, initialize=False)
+    report = build_report(
+        db,
+        session_id=session_id,
+        task_id=task_id,
+        model=model,
+        price_table=prices,
+        tokenizer_name=get_tokenizer().name,
+    )
+    return FloatingSnapshot.from_report(report)
+
+
+class FloatingModel:
+    """Refreshable HUD data source. Every refresh re-opens DB and price table."""
+
+    def __init__(
+        self,
+        config: LensConfig,
+        *,
+        session_id: str | None = None,
+        task_id: str | None = None,
+        model: str | None = None,
+        loader: Callable[[], FloatingSnapshot] | None = None,
+    ) -> None:
+        self.config = config
+        self.session_id = session_id
+        self.task_id = task_id
+        self.model = model
+        self._loader = loader
+        self.refresh_count = 0
+        self.last_success: FloatingSnapshot | None = None
+        self.last_error: str | None = None
+
+    def refresh(self) -> FloatingSnapshot:
+        self.refresh_count += 1
+        try:
+            if self._loader is not None:
+                snapshot = self._loader()
+            else:
+                snapshot = load_floating_snapshot(
+                    self.config,
+                    session_id=self.session_id,
+                    task_id=self.task_id,
+                    model=self.model,
+                )
+        except Exception as exc:
+            self.last_error = str(exc).strip() or type(exc).__name__
+            raise
+        self.last_success = snapshot
+        self.last_error = None
+        return snapshot
+
+
+def _local_time_text(iso_timestamp: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.strftime("%H:%M:%S")
+    except (ValueError, TypeError):
+        return "--:--:--"
+
+
+def floating_view(
+    snapshot: FloatingSnapshot,
+    *,
+    interval_seconds: float = DEFAULT_REFRESH_INTERVAL_SECONDS,
+) -> dict[str, str]:
+    """Pure formatting for all dynamic HUD strings (easy to unit test)."""
+
+    interval = validate_refresh_interval(interval_seconds)
+    interval_text = _format_interval(interval)
+    currency = snapshot.currency
+    scope = floating_scope_label(snapshot.session_id, snapshot.task_id, snapshot.model)
+    view: dict[str, str] = {
+        "badge": "已降级 · 纯规则" if snapshot.degraded else f"LIVE · {interval_text}s",
+        "cost_label": f"估算费用 · {scope}",
+        "cost_sub": "",
+        "cost": "—",
+        "savings": "",
+        "cache_value": "—",
+        "cache_sub": "—",
+        "schema_value": "—",
+        "schema_sub": "—",
+        "retry_value": "0 个请求",
+        "retry_sub": "—",
+        "plugin_value": "额外 API Token 0",
+        "plugin_sub": (
+            f"本地增强 {float(snapshot.plugin_overhead_tokens):,.0f} tok"
+            f" · 阻塞 {float(snapshot.plugin_overhead_latency_ms):.3f} ms"
+        ),
+        "footer_ok": f"已更新 {_local_time_text(snapshot.generated_at)} · 每 {interval_text} 秒刷新",
+        "footer_right": (
+            f"GPU {float(snapshot.plugin_overhead_gpu_seconds):.3f}s"
+            f" · {float(snapshot.plugin_storage_mb):.3f} MB"
+        ),
+    }
+    if snapshot.requests == 0:
+        view["cost_sub"] = "暂无请求 · 等待采集或导入"
+        view["savings"] = "暂无数据 · 运行 demo 或开始采集后显示可节省项"
+        view["retry_sub"] = "暂无数据"
+        return view
+
+    if snapshot.priced_requests > 0:
+        view["cost"] = format_cost(snapshot.estimated_cost, currency)
+        view["cost_sub"] = (
+            f"已定价 {snapshot.priced_requests}/{snapshot.requests} 个请求 · 估算费用，不是账单"
+            + (f" · {snapshot.estimated_usage_requests} 个估算" if snapshot.estimated_usage_requests else "")
+        )
+    else:
+        view["cost"] = "—"
+        view["cost_sub"] = (
+            f"未定价 {snapshot.unpriced_requests}/{snapshot.requests} 个请求 · 请在价格表配置单价"
+        )
+
+    if snapshot.unused_tool_schema_tokens <= 0:
+        view["savings"] = "未发现未调用工具 Schema 浪费"
+    elif snapshot.unused_schema_cost_estimate is not None:
+        view["savings"] = (
+            f"未用 Schema 可节省上限 {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
+            f" · {_format_int(snapshot.unused_tool_schema_tokens)} Token"
+        )
+    else:
+        view["savings"] = (
+            f"未用 Schema {_format_int(snapshot.unused_tool_schema_tokens)} Token · 模型未定价"
+        )
+
+    view["cache_value"] = (
+        f"{_format_pct(snapshot.cache_read_share)} / {_format_pct(snapshot.cache_hit_rate)}"
+    )
+    view["cache_sub"] = f"{_format_int(snapshot.cache_read_tokens)} 缓存读取 Token"
+    view["schema_value"] = _format_pct(snapshot.tool_schema_token_share)
+    if snapshot.unused_tool_schema_tokens > 0:
+        view["schema_sub"] = (
+            f"未用 {_format_int(snapshot.unused_tool_schema_tokens)} tok"
+            f" · 占输入 {_format_pct(snapshot.context_waste_rate)}"
+        )
+    else:
+        view["schema_sub"] = f"{_format_int(snapshot.tool_schema_tokens)} 注入 Token"
+
+    if snapshot.retry_loop_requests == 0:
+        view["retry_value"] = "0 个请求"
+        view["retry_sub"] = "未命中重试/循环规则"
+    else:
+        if snapshot.priced_retry_loop_requests > 0:
+            view["retry_value"] = format_cost(snapshot.retry_loop_cost, currency)
+        else:
+            view["retry_value"] = f"{snapshot.retry_loop_requests} 个请求"
+        if snapshot.priced_retry_loop_requests > 0 and snapshot.retry_loop_cost_share is not None:
+            view["retry_sub"] = (
+                f"重试 {snapshot.retry_requests} · 循环 {snapshot.loop_requests}"
+                f" · 占已定价费用 {_format_pct(snapshot.retry_loop_cost_share)}"
+            )
+        else:
+            view["retry_sub"] = (
+                f"重试 {snapshot.retry_requests} · 循环 {snapshot.loop_requests} · 费用未定价"
+            )
+
+    return view
+
+
+def _enable_windows_dpi_awareness() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+class FloatingWindow:
+    """Borderless, always-on-top Tkinter HUD."""
+
+    BG = "#0f241c"
+    CELL_BG = "#17382b"
+    CELL_BORDER = "#294b3b"
+    BORDER = "#365b49"
+    SAVE_BG = "#1d4534"
+    INK = "#f3f7ec"
+    MUTED = "#a7bdb0"
+    LIME = "#bde65d"
+    AMBER = "#f0b661"
+    GREEN = "#8ada9c"
+    RED = "#ef9583"
+    WIDTH_PX = 432
+
+    def __init__(
+        self,
+        model: FloatingModel,
+        *,
+        interval_seconds: float = DEFAULT_REFRESH_INTERVAL_SECONDS,
+        auto_start: bool = True,
+    ) -> None:
+        import tkinter as tk
+        from tkinter import font as tkfont
+
+        self.tk = tk
+        self.tkfont = tkfont
+        self.model = model
+        self.interval_seconds = validate_refresh_interval(interval_seconds)
+        self.interval_ms = max(1, int(round(self.interval_seconds * 1000)))
+        self._queue: "queue.Queue[tuple[int, FloatingSnapshot | None, str | None]]" = queue.Queue()
+        self._closed = False
+        self._refreshing = False
+        self._generation = 0
+        self._timer_id: str | None = None
+        self._poll_id: str | None = None
+        self._drag_offset: tuple[int, int] | None = None
+        self._pos_x = 0
+        self._pos_y = 0
+        self._positioned = False
+        self._has_snapshot = False
+        self._last_snapshot: FloatingSnapshot | None = None
+        self._view = floating_view(FloatingSnapshot(), interval_seconds=self.interval_seconds)
+        self._fatal_error: str | None = None
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            raise FloatingWindowUnavailable(f"无法创建桌面悬浮窗（需要可用的图形桌面）: {exc}") from exc
+        self.root.withdraw()
+        self.vars = {key: tk.StringVar(master=self.root, value=self._view.get(key, "")) for key in VIEW_KEYS}
+        self.root.title("AgentCost Lens")
+        self.root.overrideredirect(True)
+        try:
+            self.root.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            self.root.attributes("-alpha", 0.975)
+        except tk.TclError:
+            pass
+        self.root.configure(bg=self.BG)
+        self.scale = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96.0 / 72.0))
+        self._build_fonts()
+        self._build_ui()
+        self._fit_height()
+        self.root.deiconify()
+        self.root.bind("<Escape>", self._on_escape)
+        if auto_start:
+            self.start()
+
+    # -- construction helpers ---------------------------------------------
+    def _px(self, value: float) -> int:
+        return max(1, int(round(value * self.scale)))
+
+    def _pick_family(self, candidates: tuple[str, ...], fallback: str) -> str:
+        try:
+            available = set(self.tkfont.families(self.root))
+        except Exception:
+            available = set()
+        for family in candidates:
+            if family in available:
+                return family
+        try:
+            return str(self.tkfont.nametofont("TkDefaultFont").actual("family"))
+        except Exception:
+            pass
+        return fallback
+
+    def _build_fonts(self) -> None:
+        sans = self._pick_family(
+            ("Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "Segoe UI"),
+            "TkDefaultFont",
+        )
+        self.fonts = {
+            "title": self.tkfont.Font(self.root, family=sans, size=10, weight="bold"),
+            "badge": self.tkfont.Font(self.root, family=sans, size=8, weight="bold"),
+            "button": self.tkfont.Font(self.root, family=sans, size=8, weight="bold"),
+            "label": self.tkfont.Font(self.root, family=sans, size=8),
+            "small": self.tkfont.Font(self.root, family=sans, size=8),
+            "cost": self.tkfont.Font(self.root, family=sans, size=26, weight="bold"),
+            "savings": self.tkfont.Font(self.root, family=sans, size=9, weight="bold"),
+            "value": self.tkfont.Font(self.root, family=sans, size=12, weight="bold"),
+            "tiny": self.tkfont.Font(self.root, family=sans, size=7),
+        }
+
+    def _build_ui(self) -> None:
+        tk = self.tk
+        px = self._px
+        outer = tk.Frame(
+            self.root,
+            bg=self.BG,
+            highlightthickness=px(1),
+            highlightbackground=self.BORDER,
+            bd=0,
+        )
+        outer.pack(fill="both", expand=True)
+
+        header = tk.Frame(outer, bg=self.BG)
+        header.pack(fill="x", padx=px(13), pady=(px(9), px(4)))
+        logo = tk.Canvas(
+            header, width=px(25), height=px(25), bg=self.BG, highlightthickness=0, bd=0
+        )
+        logo.create_oval(px(1), px(1), px(24), px(24), fill=self.LIME, outline="")
+        logo.create_oval(px(6), px(6), px(17), px(17), outline=self.BG, width=px(1.7))
+        logo.create_line(px(15), px(15), px(21), px(21), fill=self.BG, width=px(2), capstyle="round")
+        logo.pack(side="left", padx=(0, px(6)))
+        title = tk.Label(
+            header, text="AgentCost Lens", bg=self.BG, fg=self.INK, font=self.fonts["title"], bd=0
+        )
+        title.pack(side="left")
+        self.badge_label = tk.Label(
+            header,
+            textvariable=self.vars["badge"],
+            bg="#1d4433",
+            fg=self.LIME,
+            font=self.fonts["badge"],
+            padx=px(6),
+            pady=px(2),
+            bd=0,
+        )
+        self.badge_label.pack(side="left", padx=(px(8), 0))
+        self.close_button = self._make_button(header, "×", self.close, close=True)
+        self.close_button.pack(side="right", padx=(px(3), 0))
+        self.refresh_button = self._make_button(header, "刷新", self.request_refresh)
+        self.refresh_button.pack(side="right")
+        for widget in (header, logo, title, self.badge_label):
+            self._bind_drag(widget)
+
+        body = tk.Frame(outer, bg=self.BG)
+        body.pack(fill="both", expand=True, padx=px(13), pady=(0, px(9)))
+
+        cost_block = tk.Frame(body, bg=self.BG)
+        cost_block.pack(fill="x")
+        tk.Label(
+            cost_block,
+            textvariable=self.vars["cost_label"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["label"],
+            anchor="w",
+        ).pack(fill="x")
+        self.cost_label = tk.Label(
+            cost_block,
+            textvariable=self.vars["cost"],
+            bg=self.BG,
+            fg=self.LIME,
+            font=self.fonts["cost"],
+            anchor="w",
+            bd=0,
+        )
+        self.cost_label.pack(fill="x", pady=(px(1), 0))
+        tk.Label(
+            cost_block,
+            textvariable=self.vars["cost_sub"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+        ).pack(fill="x")
+
+        savings = tk.Frame(
+            body,
+            bg=self.SAVE_BG,
+            highlightthickness=px(1),
+            highlightbackground="#365b47",
+            bd=0,
+        )
+        savings.pack(fill="x", pady=(px(7), px(8)))
+        tk.Label(
+            savings,
+            textvariable=self.vars["savings"],
+            bg=self.SAVE_BG,
+            fg=self.LIME,
+            font=self.fonts["savings"],
+            anchor="w",
+            padx=px(8),
+            pady=px(5),
+        ).pack(fill="x")
+
+        grid = tk.Frame(body, bg=self.BG)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="metric")
+        grid.columnconfigure(1, weight=1, uniform="metric")
+        self._build_metric_cell(
+            grid, 0, 0, "缓存读取占比 / 命中率", "cache_value", "cache_sub", self.INK
+        )
+        self._build_metric_cell(
+            grid, 0, 1, "工具 Schema 占比 / 未用", "schema_value", "schema_sub", self.INK
+        )
+        self._build_metric_cell(
+            grid, 1, 0, "重试 / 循环成本", "retry_value", "retry_sub", self.AMBER
+        )
+        self._build_metric_cell(
+            grid, 1, 1, "插件自身开销", "plugin_value", "plugin_sub", self.INK
+        )
+
+        footer = tk.Frame(body, bg=self.BG)
+        footer.pack(fill="x", pady=(px(8), 0))
+        self.status_dot = tk.Canvas(
+            footer, width=px(9), height=px(9), bg=self.BG, highlightthickness=0, bd=0
+        )
+        self._dot = self.status_dot.create_oval(
+            px(1), px(1), px(8), px(8), fill=self.GREEN, outline=""
+        )
+        self.status_dot.pack(side="left", padx=(px(1), px(4)))
+        tk.Label(
+            footer,
+            textvariable=self.vars["footer_ok"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["tiny"],
+            anchor="w",
+        ).pack(side="left")
+        tk.Label(
+            footer,
+            textvariable=self.vars["footer_right"],
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["tiny"],
+            anchor="e",
+        ).pack(side="right")
+
+    def _make_button(self, parent: Any, text: str, command: Callable[[], None], *, close: bool = False) -> Any:
+        tk = self.tk
+        button = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=self.BG,
+            fg=self.MUTED,
+            activebackground="#5a3028" if close else "#1d4332",
+            activeforeground="#ffe5dd" if close else self.INK,
+            disabledforeground="#637a6d",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=self._px(7),
+            pady=self._px(2),
+            font=self.fonts["button"],
+            cursor="hand2",
+            takefocus=0,
+        )
+        if close:
+            button.bind("<Enter>", lambda _e: button.configure(bg="#5a3028", fg="#ffe5dd"))
+            button.bind("<Leave>", lambda _e: button.configure(bg=self.BG, fg=self.MUTED))
+        else:
+            button.bind("<Enter>", lambda _e: button.configure(bg="#1d4332", fg=self.INK))
+            button.bind("<Leave>", lambda _e: button.configure(bg=self.BG, fg=self.MUTED))
+        return button
+
+    def _build_metric_cell(
+        self,
+        grid: Any,
+        row: int,
+        column: int,
+        caption: str,
+        value_key: str,
+        sub_key: str,
+        value_color: str,
+    ) -> None:
+        tk = self.tk
+        px = self._px
+        cell = tk.Frame(
+            grid,
+            bg=self.CELL_BG,
+            highlightthickness=px(1),
+            highlightbackground=self.CELL_BORDER,
+            bd=0,
+        )
+        left_gap = 0 if column == 0 else 5
+        right_gap = 5 if column == 0 else 0
+        top_gap = 0 if row == 0 else 5
+        bottom_gap = 5 if row == 0 else 0
+        cell.grid(
+            row=row,
+            column=column,
+            sticky="nsew",
+            padx=(px(left_gap), px(right_gap)),
+            pady=(px(top_gap), px(bottom_gap)),
+        )
+        tk.Label(
+            cell,
+            text=caption,
+            bg=self.CELL_BG,
+            fg=self.MUTED,
+            font=self.fonts["label"],
+            anchor="w",
+        ).pack(fill="x", padx=px(9), pady=(px(7), 0))
+        tk.Label(
+            cell,
+            textvariable=self.vars[value_key],
+            bg=self.CELL_BG,
+            fg=value_color,
+            font=self.fonts["value"],
+            anchor="w",
+        ).pack(fill="x", padx=px(9), pady=(px(1), 0))
+        tk.Label(
+            cell,
+            textvariable=self.vars[sub_key],
+            bg=self.CELL_BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+        ).pack(fill="x", padx=px(9), pady=(0, px(7)))
+
+    # -- window placement / dragging --------------------------------------
+    def _fit_height(self) -> None:
+        if self._closed:
+            return
+        self.root.update_idletasks()
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = max(self._px(self.WIDTH_PX), self.root.winfo_reqwidth())
+        height = self.root.winfo_reqheight()
+        if not self._positioned:
+            self._pos_x = max(0, screen_w - width - self._px(22))
+            self._pos_y = self._px(22)
+            self._positioned = True
+        self._pos_x = min(max(self._pos_x, 0), max(screen_w - width, 0))
+        self._pos_y = min(max(self._pos_y, 0), max(screen_h - height, 0))
+        self.root.geometry(f"{width}x{height}+{self._pos_x}+{self._pos_y}")
+
+    def _bind_drag(self, widget: Any) -> None:
+        widget.bind("<ButtonPress-1>", self._on_drag_start)
+        widget.bind("<B1-Motion>", self._on_drag_motion)
+        widget.bind("<ButtonRelease-1>", self._on_drag_end)
+
+    def _on_drag_start(self, event: Any) -> None:
+        self._drag_offset = (int(event.x_root) - self.root.winfo_x(), int(event.y_root) - self.root.winfo_y())
+
+    def _on_drag_motion(self, event: Any) -> None:
+        if self._drag_offset is None:
+            return
+        x = int(event.x_root) - self._drag_offset[0]
+        y = int(event.y_root) - self._drag_offset[1]
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = self.root.winfo_width()
+        height = self.root.winfo_height()
+        self._pos_x = min(max(x, 0), max(screen_w - width, 0))
+        self._pos_y = min(max(y, 0), max(screen_h - height, 0))
+        self.root.geometry(f"+{self._pos_x}+{self._pos_y}")
+
+    def _on_drag_end(self, _event: Any) -> None:
+        self._drag_offset = None
+
+    # -- refresh scheduling -----------------------------------------------
+    def start(self) -> None:
+        if self._closed:
+            return
+        self._poll_id = self.root.after(60, self._poll_results)
+        self.request_refresh()
+
+    def _cancel_timer(self) -> None:
+        if self._timer_id is not None:
+            try:
+                self.root.after_cancel(self._timer_id)
+            except Exception:
+                pass
+            self._timer_id = None
+
+    def _schedule_next(self) -> None:
+        if self._closed:
+            return
+        self._cancel_timer()
+        try:
+            self._timer_id = self.root.after(self.interval_ms, self._on_timer)
+        except Exception:
+            self._timer_id = None
+
+    def _on_timer(self) -> None:
+        self._timer_id = None
+        if self._closed:
+            return
+        if self._refreshing:
+            # A very slow read is still running; retry soon without piling up.
+            try:
+                self._timer_id = self.root.after(min(500, self.interval_ms), self._on_timer)
+            except Exception:
+                self._timer_id = None
+            return
+        self.request_refresh()
+
+    def request_refresh(self) -> None:
+        if self._closed or self._refreshing:
+            return
+        self._cancel_timer()
+        self._refreshing = True
+        self._generation += 1
+        generation = self._generation
+        try:
+            self.refresh_button.configure(state="disabled", text="…")
+        except Exception:
+            pass
+        worker = threading.Thread(
+            target=self._refresh_worker,
+            args=(generation,),
+            name="agentcost-lens-floating-refresh",
+            daemon=True,
+        )
+        worker.start()
+
+    def _refresh_worker(self, generation: int) -> None:
+        try:
+            snapshot = self.model.refresh()
+        except Exception as exc:
+            message = str(exc).strip() or type(exc).__name__
+            self._queue.put((generation, None, message))
+        else:
+            self._queue.put((generation, snapshot, None))
+
+    def _poll_results(self) -> None:
+        if self._closed:
+            return
+        try:
+            while True:
+                try:
+                    generation, snapshot, error = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if generation == self._generation:
+                    self._apply_result(snapshot, error)
+        finally:
+            if not self._closed:
+                try:
+                    self._poll_id = self.root.after(60, self._poll_results)
+                except Exception:
+                    self._poll_id = None
+
+    def _apply_result(self, snapshot: FloatingSnapshot | None, error: str | None) -> None:
+        if self._closed:
+            return
+        self._refreshing = False
+        try:
+            self.refresh_button.configure(state="normal", text="刷新")
+        except Exception:
+            pass
+        if error is not None or snapshot is None:
+            self._show_error(error or "未知错误")
+        else:
+            self._last_snapshot = snapshot
+            self._has_snapshot = True
+            self._view = floating_view(snapshot, interval_seconds=self.interval_seconds)
+            self._set_view(self._view)
+            self._set_dot(self.AMBER if snapshot.degraded else self.GREEN)
+            self._set_badge_mode(degraded=snapshot.degraded)
+            self._fit_height()
+        self._schedule_next()
+
+    def _set_view(self, view: Mapping[str, str]) -> None:
+        for key in VIEW_KEYS:
+            if key == "badge":
+                continue
+            self.vars[key].set(view.get(key, ""))
+
+    def _set_badge_mode(self, *, degraded: bool, error: bool = False) -> None:
+        if error:
+            self.vars["badge"].set("同步异常")
+            self.badge_label.configure(bg="#4d3423", fg=self.AMBER)
+        elif degraded:
+            self.badge_label.configure(bg="#4d3423", fg=self.AMBER)
+            self.vars["badge"].set("已降级 · 纯规则")
+        else:
+            self.badge_label.configure(bg="#1d4433", fg=self.LIME)
+            self.vars["badge"].set(self._view.get("badge", "LIVE"))
+
+    def _set_dot(self, color: str) -> None:
+        try:
+            self.status_dot.itemconfigure(self._dot, fill=color)
+        except Exception:
+            pass
+
+    def _show_error(self, error: str) -> None:
+        short = _shorten(error, 34)
+        self.vars["footer_ok"].set("刷新失败：" + short)
+        # Keep the last good numbers visible; only the status turns warning-colored.
+        self._set_dot(self.RED)
+        self._set_badge_mode(degraded=bool(self._last_snapshot and self._last_snapshot.degraded), error=True)
+        self._fit_height()
+
+    def _on_escape(self, _event: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._cancel_timer()
+        if self._poll_id is not None:
+            try:
+                self.root.after_cancel(self._poll_id)
+            except Exception:
+                pass
+            self._poll_id = None
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def run(self) -> None:
+        try:
+            self.root.mainloop()
+        finally:
+            self.close()
+
+
+def run_floating_window(
+    model: FloatingModel,
+    *,
+    interval_seconds: float = DEFAULT_REFRESH_INTERVAL_SECONDS,
+) -> int:
+    """Create the desktop widget and block in the Tk event loop until closed."""
+
+    interval = validate_refresh_interval(interval_seconds)
+    try:
+        import tkinter as tk
+    except Exception as exc:  # pragma: no cover - platform dependent
+        raise FloatingWindowUnavailable(
+            "桌面悬浮窗需要 Python 的 Tkinter 支持（Windows 官方 Python 通常自带；"
+            "Debian/Ubuntu 可安装 python3-tk）"
+        ) from exc
+    _enable_windows_dpi_awareness()
+    try:
+        window = FloatingWindow(model, interval_seconds=interval)
+    except FloatingWindowUnavailable:
+        raise
+    except tk.TclError as exc:
+        raise FloatingWindowUnavailable(f"无法打开桌面悬浮窗（需要可用的图形桌面）: {exc}") from exc
+    print(
+        f"AgentCost Lens 悬浮窗已启动：置顶显示，每 {_format_interval(interval)} 秒自动刷新；"
+        "拖动标题栏移动，点 × 或按 Esc 退出。",
+        flush=True,
+    )
+    window.run()
+    return 0

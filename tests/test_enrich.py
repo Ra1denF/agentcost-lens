@@ -562,9 +562,12 @@ class EnrichmentTests(unittest.TestCase):
         cfg3 = self._config(db3.path, enabled=True, auto_on_session_end=True, sample_rate=0.0)
         service3 = EnrichmentService(cfg3, db3, PRICES)
         try:
-            self.assertFalse(service3.notify_session_end("sess-refactor-0412"))
+            # Sampling decision is made on the worker so the host hook never
+            # touches SQLite. The job is queued, then deterministically dropped.
+            self.assertTrue(service3.notify_session_end("sess-refactor-0412"))
+            self.assertTrue(service3.flush(2))
             self.assertEqual(service3.stats()["sampled_out"], 1)
-            self.assertEqual(service3.stats()["submitted"], 0)
+            self.assertEqual(service3.stats()["completed"], 0)
             self.assertEqual(len(self.stub.captured), stub_before)
             self.assertEqual(db3.latest_enrichments(), [])
         finally:

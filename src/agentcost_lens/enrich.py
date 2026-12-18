@@ -709,19 +709,9 @@ class EnrichmentService:
         cfg = self.config.enrichment
         if self._closed or not cfg.enabled or not cfg.auto_on_session_end:
             return False
-        if self.db.get_degrade_state().get("degraded"):
-            with self._lock:
-                self._stats["skipped"] += 1
-            return False
-        try:
-            key = self.db.fingerprint_key()
-            sampled = should_sample(session_id, float(cfg.sample_rate), key)
-        except Exception:
-            sampled = False
-        if not sampled:
-            with self._lock:
-                self._stats["sampled_out"] += 1
-            return False
+        # Hot-path contract: this method only appends to an in-memory bounded
+        # queue. Sampling, degrade checks, session-data wait and all SQLite/HTTP
+        # work happen on the dedicated worker thread.
         with self._cond:
             if self._closed:
                 return False
@@ -749,6 +739,22 @@ class EnrichmentService:
                 self._queue.task_done()
                 break
             try:
+                try:
+                    sampled = should_sample(
+                        session_id,
+                        float(self.config.enrichment.sample_rate),
+                        self.db.fingerprint_key(),
+                    )
+                except Exception:
+                    sampled = False
+                if not sampled:
+                    with self._lock:
+                        self._stats["sampled_out"] += 1
+                    continue
+                if self.db.get_degrade_state().get("degraded"):
+                    with self._lock:
+                        self._stats["skipped"] += 1
+                    continue
                 # The collector writes asynchronously; give its FIFO writer a
                 # bounded moment to persist this session before summarizing. This
                 # wait lives only on the enrichment worker, never on a host hook.

@@ -115,6 +115,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", metavar="FILE", help="可选输出文件")
     p.set_defaults(func=_cmd_dashboard_data)
 
+    p = sub.add_parser(
+        "floating",
+        aliases=["float"],
+        help="启动桌面置顶悬浮窗（默认每 10 秒自动刷新）",
+    )
+    _add_common(p)
+    _add_filters(p)
+    p.add_argument(
+        "--interval",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="自动刷新间隔秒数（默认 10；范围 0.5–86400）",
+    )
+    p.set_defaults(func=_cmd_floating)
+
     p = sub.add_parser("status", help="显示数据库位置、记录数、降级状态与最新自监控")
     _add_common(p)
     p.set_defaults(func=_cmd_status)
@@ -355,6 +371,27 @@ def _cmd_dashboard_data(args: argparse.Namespace) -> int:
     else:
         print(text)
     return 0
+
+
+def _cmd_floating(args: argparse.Namespace) -> int:
+    from .floating import (
+        DEFAULT_REFRESH_INTERVAL_SECONDS,
+        FloatingModel,
+        run_floating_window,
+        validate_refresh_interval,
+    )
+
+    interval = validate_refresh_interval(args.interval)
+    config = _resolve_config(args)
+    model = FloatingModel(
+        config,
+        session_id=args.session_id,
+        task_id=args.task_id,
+        model=args.model,
+    )
+    if args.interval == DEFAULT_REFRESH_INTERVAL_SECONDS:
+        print("正在打开 AgentCost Lens 悬浮窗（默认每 10 秒刷新）…", flush=True)
+    return run_floating_window(model, interval_seconds=interval)
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
