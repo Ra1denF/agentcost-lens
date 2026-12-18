@@ -98,6 +98,8 @@ def format_cost(value: Any, currency: str = "USD") -> str:
         if abs(number) >= 0.000001:
             return f"${number:.6f}"
         return f"${number:.8f}"
+    if str(currency).upper() in {"CNY", "RMB"}:
+        return f"¥{number:,.6f}"
     return f"{number:,.6f} {currency}"
 
 
@@ -140,6 +142,7 @@ class FloatingSnapshot:
     tool_schema_token_share: float | None = None
     unused_tool_schema_tokens: int = 0
     unused_schema_token_share: float | None = None
+    context_total: int = 0
     context_waste_rate: float | None = None
     unused_schema_cost_estimate: float | None = None
     retry_loop_requests: int = 0
@@ -184,6 +187,7 @@ class FloatingSnapshot:
             tool_schema_token_share=opt_float(totals.get("tool_schema_token_share")),
             unused_tool_schema_tokens=int(totals.get("unused_tool_schema_tokens", 0) or 0),
             unused_schema_token_share=opt_float(totals.get("unused_schema_token_share")),
+            context_total=int(totals.get("context_total", 0) or 0),
             context_waste_rate=opt_float(totals.get("context_waste_rate")),
             unused_schema_cost_estimate=opt_float(totals.get("unused_schema_cost_estimate")),
             retry_loop_requests=int(totals.get("retry_loop_requests", 0) or 0),
@@ -360,7 +364,10 @@ def floating_view(
             f"未定价 {snapshot.unpriced_requests}/{snapshot.requests} 个请求 · 请在价格表配置单价"
         )
 
-    if snapshot.unused_tool_schema_tokens <= 0:
+    has_context = snapshot.context_total > 0 or snapshot.tool_schema_tokens > 0
+    if not has_context:
+        view["savings"] = "未采集工具 Schema · 当前仅统计真实 usage"
+    elif snapshot.unused_tool_schema_tokens <= 0:
         view["savings"] = "未发现未调用工具 Schema 浪费"
     elif snapshot.unused_schema_cost_estimate is not None:
         view["savings"] = (
@@ -376,8 +383,10 @@ def floating_view(
         f"{_format_pct(snapshot.cache_read_share)} / {_format_pct(snapshot.cache_hit_rate)}"
     )
     view["cache_sub"] = f"{_format_int(snapshot.cache_read_tokens)} 缓存读取 Token"
-    view["schema_value"] = _format_pct(snapshot.tool_schema_token_share)
-    if snapshot.unused_tool_schema_tokens > 0:
+    view["schema_value"] = _format_pct(snapshot.tool_schema_token_share) if has_context else "—"
+    if not has_context:
+        view["schema_sub"] = "未采集上下文 · 仅 usage 用量"
+    elif snapshot.unused_tool_schema_tokens > 0:
         view["schema_sub"] = (
             f"未用 {_format_int(snapshot.unused_tool_schema_tokens)} tok"
             f" · 占输入 {_format_pct(snapshot.context_waste_rate)}"

@@ -237,6 +237,26 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
+    if int(totals.get("total_input_tokens", 0) or 0) > 0 and int(totals.get("context_total", 0) or 0) == 0:
+        findings.append(
+            {
+                "id": "context_not_collected",
+                "severity": "info",
+                "title": "仅采集了真实 usage，未采集工具 Schema 与上下文构成",
+                "detail": (
+                    "当前记录包含实测输入 / 输出 / 缓存 Token 与费用，因此不会计算或猜测未使用工具 Schema、"
+                    "上下文浪费率及可节省上限；这些维度显示“未采集”是数据边界，不代表没有浪费。"
+                ),
+                "recommendation": (
+                    "真实 usage 模式用于准确看已发生费用；如需上下文浪费分析，请使用代理 / hooks 采集完整请求，"
+                    "或保留 usage-only 模式并仅参考用量与费用。"
+                ),
+                "savings_tokens": None,
+                "savings_cost_estimate": None,
+                "evidence": {"usage_only_or_missing_context": True},
+            }
+        )
+
     if not findings:
         findings.append(
             {

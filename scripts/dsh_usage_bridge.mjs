@@ -1,0 +1,144 @@
+// Metadata-only bridge from local DSH session transcripts to AgentCost Lens.
+//
+// DSH v4 session logs are concatenated zstd frames. Node 22.15+/24 exposes
+// zstdDecompressSync; this script walks the frames, reads assistant/message
+// usage and emits ONLY measured token/usage metadata. Prompts, responses,
+// reasoning text, tool definitions and tool content never leave this process.
+//
+// Usage: node scripts/dsh_usage_bridge.mjs [--session ID] [--dsh-home PATH] [--out FILE]
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import zlib from 'node:zlib';
+
+function parseArgs(argv) {
+  const result = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const key = argv[i];
+    if (!key.startsWith('--')) continue;
+    result[key.slice(2)] = argv[i + 1];
+    i += 1;
+  }
+  return result;
+}
+
+function frameEnd(buffer, start) {
+  if (buffer.readUInt32LE(start) !== 0xfd2fb528) throw new Error('bad zstd magic');
+  let p = start + 4;
+  const descriptor = buffer[p++];
+  const contentSizeFlag = descriptor >> 6;
+  const singleSegment = (descriptor >> 5) & 1;
+  const checksum = (descriptor >> 2) & 1;
+  const dictionaryFlag = descriptor & 3;
+  if (!singleSegment) p += 1;
+  p += [0, 1, 2, 4][dictionaryFlag];
+  p += contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : contentSizeFlag === 1 ? 2 : contentSizeFlag === 2 ? 4 : 8;
+  while (true) {
+    if (p + 3 > buffer.length) throw new Error('truncated zstd block header');
+    const blockHeader = buffer[p] | (buffer[p + 1] << 8) | (buffer[p + 2] << 16);
+    p += 3;
+    const last = blockHeader & 1;
+    const blockType = (blockHeader >> 1) & 3;
+    const blockSize = blockHeader >> 3;
+    if (blockType === 0 || blockType === 2) p += blockSize;
+    else if (blockType === 1) p += 1;
+    else throw new Error('reserved zstd block');
+    if (p > buffer.length) throw new Error('truncated zstd block');
+    if (last) break;
+  }
+  if (checksum) p += 4;
+  return p;
+}
+
+function decompressSession(file) {
+  const buffer = fs.readFileSync(file);
+  const chunks = [];
+  let offset = 0;
+  while (offset < buffer.length) {
+    let end;
+    try { end = frameEnd(buffer, offset); } catch { break; }
+    if (end > buffer.length) break;
+    try { chunks.push(zlib.zstdDecompressSync(buffer.subarray(offset, end))); } catch { break; }
+    offset = end;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+const args = parseArgs(process.argv.slice(2));
+if (typeof zlib.zstdDecompressSync !== 'function') {
+  console.error('Node 22.15+/24 with zstd support is required');
+  process.exit(2);
+}
+const dshHome = args['dsh-home'] || process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+const wantedSession = args.session || null;
+const sessionsRoot = path.join(dshHome, 'sessions');
+const records = [];
+let files = 0;
+let usedFiles = 0;
+
+if (fs.existsSync(sessionsRoot)) {
+  for (const workspaceDir of fs.readdirSync(sessionsRoot)) {
+    const workspacePath = path.join(sessionsRoot, workspaceDir);
+    let workspaceStat;
+    try { workspaceStat = fs.statSync(workspacePath); } catch { continue; }
+    if (!workspaceStat.isDirectory()) continue;
+    for (const sessionDir of fs.readdirSync(workspacePath)) {
+      if (wantedSession && sessionDir !== wantedSession) continue;
+      const file = path.join(workspacePath, sessionDir, 'session.v4.jsonl.zstd');
+      if (!fs.existsSync(file)) continue;
+      files += 1;
+      let text;
+      try { text = decompressSession(file); } catch { continue; }
+      let session = null;
+      let route = null;
+      let used = false;
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event.type === 'session') { session = event; continue; }
+        if (!event.data || typeof event.data !== 'object') continue;
+        if (event.type === 'request/header') {
+          const config = event.data.header && event.data.header.config;
+          if (config && config.provider) route = { provider: config.provider, model: config.model || '' };
+        } else if (event.type === 'request/context') {
+          if (event.data.provider) route = { provider: event.data.provider, model: event.data.model || '' };
+        } else if (event.type === 'assistant/message') {
+          const usage = event.data.usage;
+          if (!usage || typeof usage !== 'object') continue;
+          const source = (event.data.message && event.data.message.source) || {};
+          const provider = (route && route.provider) || source.provider || 'unknown';
+          const model = (route && route.model) || source.model || 'unknown';
+          const sessionId = (session && session.id) || sessionDir;
+          const at = Number(event.time || 0);
+          if (!Number.isFinite(at) || at <= 0) continue;
+          records.push({
+            request_id: `dsh:${sessionId}:${event.seq}`,
+            seq: event.seq,
+            session_id: sessionId,
+            task_id: sessionId,
+            timestamp: new Date(at).toISOString(),
+            time_ms: at,
+            provider,
+            model,
+            usage: {
+              inputTokens: Number(usage.inputTokens || 0),
+              outputTokens: Number(usage.outputTokens || 0),
+              cacheReadTokens: Number(usage.cacheReadTokens || 0),
+              cacheWriteTokens: Number(usage.cacheWriteTokens || 0),
+              reasoningTokens: Number(usage.reasoningTokens || 0),
+            },
+          });
+          used = true;
+        }
+      }
+      if (used) usedFiles += 1;
+    }
+  }
+}
+
+const payload = JSON.stringify(records);
+if (args.out) fs.writeFileSync(args.out, payload, 'utf8');
+else process.stdout.write(payload);
+console.error(JSON.stringify({ files, usedFiles, records: records.length }));

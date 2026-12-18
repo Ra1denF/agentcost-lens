@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Import real DSH usage into an AgentCost Lens database (metadata only).
+
+Usage:
+    python scripts/import_dsh_usage.py --db PATH [--session ID] [--watch 5]
+
+The Node bridge extracts measured token counts from local DSH session logs.
+This script prices each call with the DSH usage plugin's DeepSeek CNY schedule
+(peak/off-peak) and inserts usage-only RequestRecords. It never copies prompt,
+response, tool content or tool schema data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from agentcost_lens.db import Database  # noqa: E402
+from agentcost_lens.dsh_usage import import_dsh_metadata, scope_cost_cny  # noqa: E402
+
+
+def run_bridge(node: str, session: str | None, dsh_home: str | None) -> list[dict]:
+    command = [node, str(ROOT / "scripts" / "dsh_usage_bridge.mjs")]
+    if session:
+        command += ["--session", session]
+    if dsh_home:
+        command += ["--dsh-home", dsh_home]
+    env = dict(os.environ)
+    if Path(node).name.lower().startswith("deepseek harness"):
+        env.setdefault("ELECTRON_RUN_AS_NODE", "1")
+    proc = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or f"node exited {proc.returncode}").strip()[:500])
+    data = json.loads(proc.stdout)
+    if not isinstance(data, list):
+        raise RuntimeError("DSH bridge did not return a JSON list")
+    return data
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Import real DSH usage into AgentCost Lens (CNY, usage-only)")
+    parser.add_argument("--db", default=str(ROOT / ".agentcost-out" / "real" / "dsh.sqlite3"))
+    parser.add_argument("--session", help="only this DSH session id; omit to import all local DSH sessions")
+    parser.add_argument("--dsh-home", help="DSH home (defaults to DSH_HOME or ~/.dsh)")
+    parser.add_argument("--node", default=shutil.which("node") or "node", help="Node 22.15+/24 executable")
+    parser.add_argument("--watch", type=float, default=0, help="keep syncing every N seconds (0 = one-shot)")
+    args = parser.parse_args(argv)
+    if args.watch < 0:
+        parser.error("--watch must be non-negative")
+    db = Database(Path(args.db).expanduser())
+    first = True
+    last_state: str | None = None
+    last_pause_message = 0.0
+    try:
+        while True:
+            if not db.is_capture_enabled():
+                if last_state != "paused" or time.monotonic() - last_pause_message >= 60:
+                    print("采集开关已关闭（本数据库）：跳过真实 usage 同步；DSH 侧消费仍会继续。", flush=True)
+                    last_pause_message = time.monotonic()
+                last_state = "paused"
+                if not args.watch:
+                    break
+                time.sleep(args.watch)
+                continue
+            try:
+                items = run_bridge(args.node, args.session, args.dsh_home)
+                stats = import_dsh_metadata(db, items, session_id=args.session)
+                count, total_cost = scope_cost_cny(db, session_id=args.session)
+            except Exception as exc:
+                print(f"DSH usage 同步失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                if not args.watch:
+                    return 1
+                last_state = "error"
+                time.sleep(args.watch)
+                continue
+            now = datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S")
+            if first or stats["inserted"] > 0 or last_state != "ok":
+                print(
+                    f"[{now}] DSH 真实 usage 已同步 · 新增 {stats['inserted']} 条"
+                    f"（已有 {stats['skipped']} 条）· 范围 {count} 条请求 / ¥{total_cost:.6f} CNY"
+                    + (f" · 会话 {args.session}" if args.session else " · 全部 DSH 会话"),
+                    flush=True,
+                )
+            first = False
+            last_state = "ok"
+            if not args.watch:
+                break
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        print("已停止 DSH usage 同步。", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

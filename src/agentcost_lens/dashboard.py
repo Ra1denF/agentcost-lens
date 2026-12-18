@@ -431,10 +431,15 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
     setText("kpi-cache-sub", int(t.cache_read_tokens) + " 缓存读取 Token · 占全部 Token（输入 + 输出）");
     setText("kpi-hit", ratio(t.cache_hit_rate));
     setText("kpi-hit-sub", "缓存读取 / 总输入 Token（input + cache_read + cache_write）");
-    setText("kpi-schema", ratio(t.tool_schema_token_share));
-    setText("kpi-schema-sub", int(t.tool_schema_tokens) + " Token · 注入工具 schema 占输入 Token（本地 tokenizer 估算）");
-    setText("kpi-waste", ratio(t.context_waste_rate));
-    setText("kpi-waste-sub", int(t.unused_tool_schema_tokens) + " Token 未调用 · 占已注入 Schema " + ratio(t.unused_schema_token_share));
+    const contextAvailable = Number(t.context_total || 0) > 0 || Number(t.tool_schema_tokens || 0) > 0;
+    setText("kpi-schema", contextAvailable ? ratio(t.tool_schema_token_share) : "—");
+    setText("kpi-schema-sub", contextAvailable
+      ? int(t.tool_schema_tokens) + " Token · 注入工具 schema 占输入 Token（本地 tokenizer 估算）"
+      : "未采集上下文 · 仅统计真实 usage");
+    setText("kpi-waste", contextAvailable ? ratio(t.context_waste_rate) : "—");
+    setText("kpi-waste-sub", contextAvailable
+      ? int(t.unused_tool_schema_tokens) + " Token 未调用 · 占已注入 Schema " + ratio(t.unused_schema_token_share)
+      : "未采集工具 Schema · 不计算可节省上限");
     if (t.retry_loop_requests > 0 && t.priced_retry_loop_requests > 0) setText("kpi-retry", money(t.retry_loop_cost, currency));
     else setText("kpi-retry", t.retry_loop_requests > 0 ? int(t.retry_loop_requests) + " 个请求" : "0");
     setText("kpi-retry-sub", "重试 " + int(t.retry_requests) + " · 循环 " + int(t.loop_requests) + " · 占已定价费用 " + ratio(t.retry_loop_cost_share) + (t.priced_retry_loop_requests ? " · 上限提示" : ""));

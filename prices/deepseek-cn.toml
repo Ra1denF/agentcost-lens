@@ -1,0 +1,32 @@
+# Currency / model metadata for the real DSH usage import mode.
+#
+# Rate source: the installed DSH usage plugin (@linxin666/dsh-usage,
+# src/core/pricing.ts, observed 2026-12-18). DeepSeek Flash, CNY per million
+# tokens. Weekday Beijing peak windows (09:00-12:00, 14:00-18:00) are double;
+# those per-call peak/off-peak amounts are already stored on each imported
+# record by scripts/import_dsh_usage.py. The flat rates below are the off-peak
+# values and are used only for HUD currency and generic price-table metadata.
+# They are an estimate, not an official DeepSeek invoice or contract.
+currency = "CNY"
+updated_at = "2026-12-18"
+note = "DSH usage-plugin DeepSeek CNY schedule; imported per-call costs include peak/off-peak."
+
+[models."deepseek-flash"]
+input = 1.0
+output = 4.0
+cache_read = 0.02
+cache_write = 1.0
+
+[models."deepseek-v4-flash"]
+input = 1.0
+output = 4.0
+cache_read = 0.02
+cache_write = 1.0
+
+[models."deepseek-v4-pro"]
+# Historical pre-2026-09-14 pricing only; the DSH plugin folds v4-pro into
+# Flash pricing after that date. Actual imported records carry their own cost.
+input = 4.5
+output = 13.5
+cache_read = 0.15
+cache_write = 4.5
