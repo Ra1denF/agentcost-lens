@@ -463,9 +463,14 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
       const sev = safeSeverity(f.severity);
       let save = "";
       if (f.id === "unused_tool_schemas" && f.savings_tokens != null) {
+        const totalCost = Number((r.totals || {}).estimated_cost || 0);
+        const upperIsTheoretical = f.savings_cost_estimate != null && totalCost > 0 && f.savings_cost_estimate > totalCost;
         save = '<div class="finding-save"><strong>可节省口径：</strong>最多 ' + esc(int(f.savings_tokens)) + " Token" +
-          (f.savings_cost_estimate != null ? " · 按基础输入单价上限估算 " + esc(money(f.savings_cost_estimate, currency)) : " · 费用未知（模型未定价）") +
-          " · 未考虑缓存折扣，不是账单承诺</div>";
+          (f.savings_cost_estimate != null
+            ? " · " + (upperIsTheoretical ? "未计缓存理论上限 " : "按基础输入单价上限估算 ") + esc(money(f.savings_cost_estimate, currency))
+            : " · 费用未知（模型未定价）") +
+          (f.savings_cost_reference != null ? " · 按当前缓存结构参考 " + esc(money(f.savings_cost_reference, currency)) : "") +
+          " · 未考虑缓存行为变化，不是账单承诺</div>";
       } else if (f.id === "retry_and_loops" && f.savings_cost_estimate != null) {
         save = '<div class="finding-save"><strong>命中费用口径：</strong>' + esc(money(f.savings_cost_estimate, currency)) + " · 被规则标记请求的估算费用（上限提示，并非全部可节省金额）</div>";
       }
@@ -497,9 +502,12 @@ body.is-loading #dashboard{opacity:.55;pointer-events:none}
       '</span><span class="legend-val">' + esc(int(p[3])) + " · " + (total ? esc((p[3] / total * 100).toFixed(1)) + "%" : "—") + "</span></div>"
     ).join("");
     const coverage = t.context_coverage;
+    const toolsOnlyContext = Number(t.context_total || 0) > 0 && Number(t.context_total) === Number(t.tool_schema_tokens || 0);
     setText("context-note", coverage == null
       ? "显式上下文覆盖：—（尚无输入 usage）"
-      : "显式上下文覆盖总输入 Token 的 " + ratio(coverage) + "；未分解约 " + ratio(Math.max(0, 1 - coverage)) + "（可能来自估算偏差、包装层、工具消息或图片）");
+      : toolsOnlyContext
+        ? "仅工具 Schema（DSH usage 导入）覆盖总输入的 " + ratio(coverage) + "；系统提示、历史消息、memory、retrieved 未重建。"
+        : "显式上下文覆盖总输入 Token 的 " + ratio(coverage) + "；未分解约 " + ratio(Math.max(0, 1 - coverage)) + "（可能来自估算偏差、包装层、工具消息或图片）");
   }
   function fmtRowCost(value, currency) { return value == null ? "—" : money(value, currency); }
   const TABLE_DEFS = {

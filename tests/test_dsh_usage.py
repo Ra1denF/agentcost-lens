@@ -130,7 +130,11 @@ class DshUsageTests(unittest.TestCase):
             # Arbitrary custom metadata keys are filtered by the DB allowlist.
             self.assertEqual(
                 record.metadata,
-                {"source": "dsh-session-usage", "input_rate_per_million": 2.0},
+                {
+                    "source": "dsh-session-usage",
+                    "input_rate_per_million": 2.0,
+                    "cache_adjusted_input_rate_per_million": 1.02,
+                },
             )
 
             prices = PriceTable.from_toml(PRICES)
@@ -217,6 +221,11 @@ class DshUsageTests(unittest.TestCase):
             expected_savings = float((Decimal(beta_tokens) * Decimal("2.0") / Decimal(1_000_000)).quantize(Decimal("0.000000000001")))
             self.assertAlmostEqual(totals["unused_schema_cost_estimate"], expected_savings, places=12)
             self.assertGreater(totals["unused_schema_cost_estimate"], 0)
+            expected_cache_adjusted = float(
+                (Decimal(beta_tokens) * Decimal("1.02") / Decimal(1_000_000)).quantize(Decimal("0.000000000001"))
+            )
+            self.assertAlmostEqual(totals["unused_schema_cost_cache_adjusted"], expected_cache_adjusted, places=12)
+            self.assertLess(totals["unused_schema_cost_cache_adjusted"], totals["unused_schema_cost_estimate"])
             self.assertGreater(totals["context_waste_rate"], 0)
             self.assertEqual(totals["failed_tool_calls"], 0)
             self.assertEqual(totals["tool_calls"], 1)
@@ -230,7 +239,8 @@ class DshUsageTests(unittest.TestCase):
             )
             view = floating_view(snapshot)
             self.assertEqual(view["schema_value"], f"{snapshot.tool_schema_token_share * 100:.1f}%")
-            self.assertIn("未用 Schema 可节省上限 ¥", view["savings"])
+            self.assertIn("未用 Schema 参考可省 ¥", view["savings"])
+            self.assertIn("可节省上限 ¥", view["savings"])
             self.assertNotIn("未采集工具 Schema", view["savings"])
 
 

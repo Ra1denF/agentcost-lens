@@ -145,6 +145,7 @@ class FloatingSnapshot:
     context_total: int = 0
     context_waste_rate: float | None = None
     unused_schema_cost_estimate: float | None = None
+    unused_schema_cost_cache_adjusted: float | None = None
     retry_loop_requests: int = 0
     retry_requests: int = 0
     loop_requests: int = 0
@@ -190,6 +191,7 @@ class FloatingSnapshot:
             context_total=int(totals.get("context_total", 0) or 0),
             context_waste_rate=opt_float(totals.get("context_waste_rate")),
             unused_schema_cost_estimate=opt_float(totals.get("unused_schema_cost_estimate")),
+            unused_schema_cost_cache_adjusted=opt_float(totals.get("unused_schema_cost_cache_adjusted")),
             retry_loop_requests=int(totals.get("retry_loop_requests", 0) or 0),
             retry_requests=int(totals.get("retry_requests", 0) or 0),
             loop_requests=int(totals.get("loop_requests", 0) or 0),
@@ -370,7 +372,18 @@ def floating_view(
     elif snapshot.unused_tool_schema_tokens <= 0:
         view["savings"] = "未发现未调用工具 Schema 浪费"
     elif snapshot.unused_schema_cost_estimate is not None:
-        if snapshot.unused_schema_cost_estimate > snapshot.estimated_cost > 0:
+        cache_adjusted = snapshot.unused_schema_cost_cache_adjusted
+        if cache_adjusted is not None:
+            ceiling_label = (
+                "未计缓存上限"
+                if snapshot.unused_schema_cost_estimate > snapshot.estimated_cost > 0
+                else "可节省上限"
+            )
+            view["savings"] = (
+                f"未用 Schema 参考可省 {format_cost(cache_adjusted, currency)}"
+                f" · {ceiling_label} {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
+            )
+        elif snapshot.unused_schema_cost_estimate > snapshot.estimated_cost > 0:
             view["savings"] = (
                 f"未用 Schema 未计缓存理论上限 {format_cost(snapshot.unused_schema_cost_estimate, currency)}"
                 f" · {_format_int(snapshot.unused_tool_schema_tokens)} Token"

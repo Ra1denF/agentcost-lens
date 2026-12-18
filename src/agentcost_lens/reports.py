@@ -155,6 +155,19 @@ def _record_input_rate(record: RequestRecord, price_table: PriceTable) -> Decima
     return price_table.input_rate(record.model)
 
 
+def _record_cache_adjusted_input_rate(record: RequestRecord) -> Decimal | None:
+    """Input rate under the call's observed cache mix, when supplied by an import."""
+
+    raw = (record.metadata or {}).get("cache_adjusted_input_rate_per_million")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        rate = Decimal(str(raw))
+    except Exception:
+        return None
+    return rate if rate.is_finite() and rate >= 0 else None
+
+
 def _finalize_group(group: dict[str, Any]) -> dict[str, Any]:
     g = dict(group)
     estimated = g.pop("_estimated_cost")
@@ -194,10 +207,12 @@ def _new_tool(name: str) -> dict[str, Any]:
         "schema_tokens_injected": 0,
         "used_schema_tokens": 0,
         "unused_schema_tokens": 0,
+        "cache_adjusted_unused_schema_tokens": 0,
         "priced_unused_schema_tokens": 0,
         "unpriced_unused_schema_tokens": 0,
         "result_tokens": 0,
         "_schema_cost": Decimal(0),
+        "_schema_cache_cost": Decimal(0),
         "_alloc_cost": Decimal(0),
         "_alloc_input": Decimal(0),
         "_alloc_output": Decimal(0),
@@ -213,6 +228,7 @@ def _new_tool(name: str) -> dict[str, Any]:
 def _finalize_tool(tool: dict[str, Any]) -> dict[str, Any]:
     t = dict(tool)
     schema_cost = t.pop("_schema_cost")
+    schema_cache_cost = t.pop("_schema_cache_cost")
     alloc_cost = t.pop("_alloc_cost")
     alloc_input = t.pop("_alloc_input")
     alloc_output = t.pop("_alloc_output")
@@ -228,6 +244,12 @@ def _finalize_tool(tool: dict[str, Any]) -> dict[str, Any]:
         t["unused_schema_cost_estimate"] = float(schema_cost.quantize(_Q12, rounding=ROUND_HALF_UP))
     else:
         t["unused_schema_cost_estimate"] = None
+    if t["unused_schema_tokens"] == 0:
+        t["unused_schema_cost_cache_adjusted"] = 0.0
+    elif t["cache_adjusted_unused_schema_tokens"] > 0:
+        t["unused_schema_cost_cache_adjusted"] = float(schema_cache_cost.quantize(_Q12, rounding=ROUND_HALF_UP))
+    else:
+        t["unused_schema_cost_cache_adjusted"] = None
     t["unused_schema_share"] = _ratio(t["unused_schema_tokens"], t["schema_tokens_injected"])
     t["allocated_input_tokens"] = float(alloc_input.quantize(_Q12, rounding=ROUND_HALF_UP))
     t["allocated_output_tokens"] = float(alloc_output.quantize(_Q12, rounding=ROUND_HALF_UP))
@@ -262,6 +284,7 @@ def _aggregate_records(
         _add_group(models.setdefault(record.model, _new_group()), record)
         cost = Decimal(str(record.estimated_cost)) if record.estimated_cost is not None else Decimal(0)
         input_rate = _record_input_rate(record, price_table)
+        cache_adjusted_input_rate = _record_cache_adjusted_input_rate(record)
         called_names = {call.name for call in record.tool_calls}
         # Error/unanswered calls with no recorded input usage did not consume a
         # prompt; counting their injected schemas as waste would overstate savings.
@@ -281,6 +304,11 @@ def _aggregate_records(
                     tool["_schema_cost"] += Decimal(definition.schema_tokens) * input_rate / _MILLION
                 else:
                     tool["unpriced_unused_schema_tokens"] += definition.schema_tokens
+                if cache_adjusted_input_rate is not None:
+                    tool["cache_adjusted_unused_schema_tokens"] += definition.schema_tokens
+                    tool["_schema_cache_cost"] += (
+                        Decimal(definition.schema_tokens) * cache_adjusted_input_rate / _MILLION
+                    )
         for call in record.tool_calls:
             tool = tools.setdefault(call.name, _new_tool(call.name))
             tool["calls"] += 1
@@ -335,6 +363,18 @@ def _aggregate_records(
         )
     else:
         total_group["unused_schema_cost_estimate"] = None
+    cache_tool_rows = [t for t in tool_rows if t["cache_adjusted_unused_schema_tokens"] > 0]
+    if total_group["unused_tool_schema_tokens"] == 0:
+        total_group["unused_schema_cost_cache_adjusted"] = 0.0
+    elif cache_tool_rows:
+        total_group["unused_schema_cost_cache_adjusted"] = float(
+            sum(
+                (Decimal(str(t["unused_schema_cost_cache_adjusted"])) for t in cache_tool_rows),
+                Decimal(0),
+            ).quantize(_Q12, rounding=ROUND_HALF_UP)
+        )
+    else:
+        total_group["unused_schema_cost_cache_adjusted"] = None
     totals = _finalize_group(total_group)
 
     def _finalize_groups(groups: dict[str, dict[str, Any]], key: str) -> list[dict[str, Any]]:
@@ -365,6 +405,7 @@ def _request_detail(record: RequestRecord, price_table: PriceTable) -> dict[str,
     data = record.to_dict()
     unused = record.unused_tool_schema_tokens
     rate = _record_input_rate(record, price_table)
+    cache_adjusted_rate = _record_cache_adjusted_input_rate(record)
     if unused == 0:
         unused_cost: float | None = 0.0
     elif rate is not None:
@@ -373,6 +414,14 @@ def _request_detail(record: RequestRecord, price_table: PriceTable) -> dict[str,
         )
     else:
         unused_cost = None
+    if unused == 0:
+        cache_adjusted_unused_cost: float | None = 0.0
+    elif cache_adjusted_rate is not None:
+        cache_adjusted_unused_cost = float(
+            (Decimal(unused) * cache_adjusted_rate / _MILLION).quantize(_Q12, rounding=ROUND_HALF_UP)
+        )
+    else:
+        cache_adjusted_unused_cost = None
     data.update(
         {
             "cache_read_share": _ratio(record.cache_read_tokens, record.total_tokens),
@@ -380,6 +429,7 @@ def _request_detail(record: RequestRecord, price_table: PriceTable) -> dict[str,
             "tool_schema_token_share": _ratio(record.tool_schema_tokens, record.total_input_tokens),
             "context_waste_rate": _ratio(unused, record.total_input_tokens),
             "unused_schema_cost_estimate": unused_cost,
+            "unused_schema_cost_cache_adjusted": cache_adjusted_unused_cost,
             "is_retry_or_loop": bool(record.is_retry or record.is_loop),
             "tool_call_count": len(record.tool_calls),
             "called_tools": [call.name for call in record.tool_calls],

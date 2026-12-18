@@ -2,7 +2,7 @@
 
 **本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> v0.6.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
+> v0.7.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
 AgentCost Lens 回答三个具体问题：
 
@@ -31,7 +31,7 @@ AgentCost Lens 回答三个具体问题：
 | 自监控指标与降级策略 | `plugin_overhead_tokens`、`plugin_overhead_latency_ms`、`plugin_overhead_gpu_seconds`、`plugin_storage_mb`；存储 / 延迟 / 本地推理秒数 / 每日调用数 / 每日 Token 超限后自动降级为纯规则模式 |
 | 桌面悬浮窗 | `agentcost floating`（别名 `float`）启动置顶无边框 HUD，默认每 10 秒自动刷新；展示费用、缓存读取/命中、Schema 占比/未用、重试循环、插件开销；支持会话/任务/模型筛选；`tests/test_floating.py` 覆盖数据刷新、格式和真实 Tk 定时器 |
 | 实时采集总开关 | 悬浮窗标题栏“采集”开关 + `agentcost switch on\|off\|status`；关闭时代理仍正常转发、hooks 仍执行但不记录新 LLM 请求，历史报告保持可读，本地增强不调用；`tests/test_switch.py` 覆盖代理、collector、CLI、导入、enrich 与轮询同步 |
-| DSH 真实 usage 模式 | [scripts/import_dsh_usage.py](scripts/import_dsh_usage.py) + [scripts/dsh_usage_bridge.mjs](scripts/dsh_usage_bridge.mjs) 从本机 DSH 会话日志提取真实 usage、工具调用与注入 Schema（正文与工具定义原文不入库），按 DSH usage 插件 DeepSeek 峰谷 CNY 费率逐次计价；费用与 `usage-ledger.json` 持续一致（验收时 471 次 / ¥15.480325）；同时计算工具 Schema 注入、未用 Token、上下文浪费率与可节省理论上限；88 个 DSH 工具 schema 估算相对参考 BPE 偏差 +0.84%；详见 [真实模式文档](docs/dsh-real-mode.md) |
+| DSH 真实 usage 模式 | [scripts/import_dsh_usage.py](scripts/import_dsh_usage.py) + [scripts/dsh_usage_bridge.mjs](scripts/dsh_usage_bridge.mjs) 从本机 DSH 会话日志提取真实 usage、工具调用与注入 Schema（正文与工具定义原文不入库），按 DSH usage 插件 DeepSeek 峰谷 CNY 费率逐次计价；费用与 `usage-ledger.json` 持续一致（验收时 505 次 / ¥16.349766）；同时计算工具 Schema 注入、未用 Token、上下文浪费率、按当前缓存结构参考可省与未计缓存理论上限；88 个 DSH 工具 schema 估算相对参考 BPE 偏差 +0.84%；详见 [真实模式文档](docs/dsh-real-mode.md) |
 | README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、111 个自动化测试 |
 | 估算准确率核验 | 用本地真实 32K BPE 参考量化并校准出 `heuristic-v2`；默认实现相对参考的 Schema 加权偏差约 +4.6%，详细边界见 [估算准确率核验](#估算准确率核验v030) 与 [核验报告](docs/accuracy-report.md) |
 
@@ -371,9 +371,9 @@ py -3.11 -m agentcost_lens floating --db .agentcost-out\real\dsh.sqlite3 --price
 
 **实测（2026-12-18）**
 
-- **真实费用**：11:22 带 Schema 的真实账本重算 **471 次 / ¥15.480325**，与同一时刻 DSH `usage-ledger.json` 完全一致；12-16、12-17 的当日重算也分别匹配 ¥2.742681、¥4.091292。任务继续运行会继续增加（截图 11:22:23 为 466 次 / ¥15.380912）；不再显示 demo 的 `$0.0267`。
+- **真实费用**：11:34 带 Schema 与缓存参考的真实账本重算 **505 次 / ¥16.349766**，与同一时刻 DSH `usage-ledger.json` 完全一致；12-16、12-17 的当日重算也分别匹配 ¥2.742681、¥4.091292。任务继续运行会继续增加（截图 11:33:49 为 502 次 / ¥16.290468）；不再显示 demo 的 `$0.0267`。
 - **工具 Schema 准确率**：把当前 DSH 实际注入的 88 个工具定义与本地真实 32K BPE 参考比较，heuristic-v2 估算合计 23,224 vs 参考 23,031，**加权偏差 +0.84%，WAPE 3.59%，单工具最大 APE 13.89%**（仍非 OpenAI tokenizer 的验证）。
-- **上下文浪费（471 请求快照）**：真实总输入 207,576,883 Token；注入 Schema 估算 10,938,504（约 **5.27%** 输入），未用 **10,706,434**（占注入 97.88%），**上下文浪费率 5.16%**；未计缓存理论上限 **¥20.503956**，高于实际总费用 ¥15.480325，HUD 因此自动显示为“未计缓存理论上限”；按当前缓存结构分摊的参考估算约 ¥0.56，不当作账单承诺。
+- **上下文浪费（505 请求快照）**：真实总输入 222,604,116 Token；注入 Schema 估算 11,728,120（约 **5.27%** 输入），未用 **11,480,101**（占注入 97.89%），**上下文浪费率 5.16%**；未计缓存理论上限 **¥22.051290**，高于实际总费用 ¥16.349766；按当前缓存结构参考可省 **¥0.591323**。HUD 同时显示“参考可省 · 未计缓存上限”，不再把上限当实际金额；缓存参考也不当作账单承诺。
 
 **真实模式覆盖什么**
 
@@ -726,7 +726,7 @@ python -m unittest discover -s tests -v
 | `tests/test_dashboard.py` | 内嵌页面与安全头 / 无外部资源、health/meta/report API、筛选与参数校验、只读数据库不改变文件、暂停采集状态与规则发现 |
 | `tests/test_floating.py` | 悬浮窗默认 10 秒间隔与参数校验、快照与完整报告一致、首屏文案、每次刷新重新读盘、会话筛选、空库与未定价/降级显示、刷新失败保留旧值、只读刷新不初始化库/不被活跃写事务阻塞、采集开关在模型/真实 Tk 开关路径的往返与持久化、CLI 参数、真实 Tk 定时器连续刷新与关闭 |
 | `tests/test_switch.py` | 采集开关默认开启并按数据库持久化、CLI switch/status/metrics、暂停报告保留历史并生成规则发现、导入不暂停、collector 跳过新请求但完成在途请求、后台轮询自动同步、代理暂停时逐字节透传且不记录、手动/自动本地增强暂停 |
-| `tests/test_dsh_usage.py` | DSH DeepSeek Flash CNY 峰谷/节假日/周末/pro 折叠费率、逐 token 舍入、真实 usage 记录幂等导入、CNY 格式化、工具 Schema 注入/调用/未用归因、按请求峰谷输入单价计算上限、高于总费用时的 HUD 限定语、未采集上下文时不虚报浪费 |
+| `tests/test_dsh_usage.py` | DSH DeepSeek Flash CNY 峰谷/节假日/周末/pro 折叠费率、逐 token 舍入、真实 usage 记录幂等导入、CNY 格式化、工具 Schema 注入/调用/未用归因、按请求峰谷输入单价计算上限、按真实缓存结构参考可省、高于总费用时的 HUD 限定语、未采集上下文时不虚报浪费 |
 | `tests/test_enrich.py` | 手动 Ollama / llama.cpp 成功、仅聚合快照、缺失 usage 估算并标注、超时 / HTTP 失败 / 非法输出、日调用上限与 Token / GPU 预算自动降级、零调用上限、远程端点拒绝、采样确定性、自动服务不阻塞且先等异步记录落库、CLI 集成 |
 
 Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规则发现与上下文构成、工具视图切换和模型筛选（截图见 `docs/`）；JS 内嵌脚本经 Node 语法检查，浏览器控制台无错误。悬浮窗在 Windows 150% 缩放的本地桌面完成真实 Tk 渲染验证，并用“运行中向同一 SQLite 插入一条请求 → 不手动刷新、等待下一个 10 秒周期 → 数字与更新时间自动变化”的流程实测了定时刷新（截图见 [docs/floating-widget.png](docs/floating-widget.png)）。
@@ -741,7 +741,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 | M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
 | M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
 | M3 可选增强 | 完成 | 零依赖本地 Dashboard、桌面悬浮窗（默认每 10 秒自动刷新）、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
-| M4 发布打磨 | 完成（v0.6.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费模式；未发布到 PyPI |
+| M4 发布打磨 | 完成（v0.7.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准、实时采集总开关、DSH 真实 usage（CNY）+ 工具 Schema 浪费与缓存结构参考模式；未发布到 PyPI |
 
 后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
 

@@ -23,6 +23,8 @@ def _money(value: Any, currency: str) -> str:
         if abs(number) >= 0.000001:
             return f"${number:.6f}"
         return f"${number:.8f}"
+    if currency.upper() in {"CNY", "RMB"}:
+        return f"¥{number:,.6f}"
     return f"{number:.6f} {currency}"
 
 
@@ -47,12 +49,24 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         savings_cost = (
             totals.get("unused_schema_cost_estimate") if priced_tokens > 0 else None
         )
-        top_text = "、".join(f"{item['tool']}（{item['unused_schema_tokens']:,}）" for item in top)
-        cost_text = (
-            f"；按基础输入单价估算约 {_money(savings_cost, currency)}"
-            if savings_cost is not None
-            else ""
+        cache_adjusted_savings = (
+            totals.get("unused_schema_cost_cache_adjusted") if priced_tokens > 0 else None
         )
+        top_text = "、".join(f"{item['tool']}（{item['unused_schema_tokens']:,}）" for item in top)
+        if savings_cost is None:
+            cost_text = ""
+        elif float(savings_cost) > float(totals.get("estimated_cost", 0) or 0) > 0:
+            cost_text = (
+                f"；未计缓存理论上限约 {_money(savings_cost, currency)}"
+                "（高于当前估算总费用，不能当作实际可节省额）"
+            )
+        else:
+            cost_text = f"；按基础输入单价上限估算约 {_money(savings_cost, currency)}"
+        if cache_adjusted_savings is not None:
+            cost_text += (
+                f"；按当前缓存结构参考约 {_money(cache_adjusted_savings, currency)}"
+                "（缓存被移除后的真实行为未知，非承诺值）"
+            )
         detail = (
             f"注入但未调用的工具 schema 共 {unused_tokens:,} Token，占全部输入 Token 的 "
             f"{_pct(totals.get('context_waste_rate'))}，占已注入 schema 的 "
@@ -76,6 +90,9 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
                 ),
                 "savings_tokens": unused_tokens,
                 "savings_cost_estimate": float(savings_cost) if savings_cost is not None else None,
+                "savings_cost_reference": (
+                    float(cache_adjusted_savings) if cache_adjusted_savings is not None else None
+                ),
                 "evidence": {
                     "unused_tool_schema_tokens": unused_tokens,
                     "total_input_tokens": int(totals.get("total_input_tokens", 0) or 0),
@@ -84,7 +101,13 @@ def build_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "priced_unused_schema_tokens": priced_tokens,
                     "unpriced_unused_schema_tokens": unpriced_tokens,
                     "top_tools": top,
-                    "cost_basis": "unused schema tokens × base input rate per model; cache pricing not modeled",
+                    "cache_adjusted_savings_cost_estimate": (
+                        float(cache_adjusted_savings) if cache_adjusted_savings is not None else None
+                    ),
+                    "cost_basis": (
+                        "upper bound: unused schema tokens × base input rate per model (cache discount not modeled); "
+                        "reference: unused schema tokens × input-side cost / total input tokens under actual cache mix"
+                    ),
                 },
             }
         )

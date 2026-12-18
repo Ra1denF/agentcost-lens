@@ -113,6 +113,35 @@ def deepseek_input_rate_cny(model: str, time_ms: float | int) -> float:
     return float(price["input_miss"][column])
 
 
+def deepseek_cache_adjusted_input_rate_cny(
+    usage: Mapping[str, Any], model: str, time_ms: float | int
+) -> float | None:
+    """Input-side CNY per 1M tokens under this call's actual cache mix.
+
+    Used only for a cache-aware *reference* saving, not an invoice or a
+    guarantee of what removing schema text would save if prompt caching changed.
+    """
+
+    total_input = (
+        _usage_int(usage, "inputTokens", "input_tokens")
+        + _usage_int(usage, "cacheReadTokens", "cache_read_tokens")
+        + _usage_int(usage, "cacheWriteTokens", "cache_write_tokens")
+    )
+    if total_input <= 0:
+        return None
+    pro = "v4-pro" in model.lower() and float(time_ms) < _V4_PRO_FOLDED_INTO_FLASH
+    price = _PRO if pro else _FLASH
+    column = "peak" if is_deepseek_peak(time_ms) else "off_peak"
+    uncached_input = _usage_int(usage, "inputTokens", "input_tokens") + _usage_int(
+        usage, "cacheWriteTokens", "cache_write_tokens"
+    )
+    input_side_cost = (
+        Decimal(uncached_input) * price["input_miss"][column]
+        + Decimal(_usage_int(usage, "cacheReadTokens", "cache_read_tokens")) * price["cache_hit"][column]
+    ) / Decimal(1_000_000)
+    return float(input_side_cost * Decimal(1_000_000) / Decimal(total_input))
+
+
 def record_from_dsh_metadata(
     item: Mapping[str, Any],
     *,
@@ -143,6 +172,9 @@ def record_from_dsh_metadata(
     metadata: dict[str, Any] = {"source": "dsh-session-usage"}
     if cost is not None:
         metadata["input_rate_per_million"] = deepseek_input_rate_cny(model, time_ms)
+        cache_adjusted_rate = deepseek_cache_adjusted_input_rate_cny(usage, model, time_ms)
+        if cache_adjusted_rate is not None:
+            metadata["cache_adjusted_input_rate_per_million"] = cache_adjusted_rate
     return RequestRecord(
         request_id=str(item["request_id"]),
         session_id=str(item.get("session_id") or "unassigned"),

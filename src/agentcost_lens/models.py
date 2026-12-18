@@ -103,6 +103,9 @@ _SAFE_METADATA_KEYS = {
     # Per-record input unit price (currency per 1M tokens), used for the
     # unused-schema savings upper bound when a time-of-day tariff applied.
     "input_rate_per_million",
+    # Cache-mix-adjusted input unit price (currency per 1M input tokens) for
+    # a realistic reference saving; None/absent when not supplied.
+    "cache_adjusted_input_rate_per_million",
 }
 
 
