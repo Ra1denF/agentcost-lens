@@ -266,7 +266,42 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("导入 0 · 重复 11", stdout)
 
+    def test_dashboard_data_command_and_example_sqlite_log(self) -> None:
+        self._run("demo", "--db", self.db_arg)
+        code, stdout, stderr = self._run(
+            "dashboard-data", "--db", self.db_arg, "--prices", self.prices_arg, "--model", "qwen2.5:7b"
+        )
+        self.assertEqual(code, 0, stderr)
+        payload = json.loads(stdout)
+        self.assertEqual(payload["totals"]["requests"], 2)
+        self.assertEqual(payload["filters"]["model"], "qwen2.5:7b")
+        self.assertEqual(payload["self_monitor"]["api_token_overhead"], 0)
+
+        sqlite_db = str(self.root / "sqlite-import.sqlite3")
+        code, stdout, stderr = self._run(
+            "import-sqlite",
+            str(EXAMPLES / "app_logs.sqlite3"),
+            "--table",
+            "logs",
+            "--column",
+            "payload",
+            "--db",
+            sqlite_db,
+            "--prices",
+            self.prices_arg,
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("导入 11 · 重复 0 · 跳过 0", stdout)
+        code, stdout, stderr = self._run("report", "--db", sqlite_db, "--prices", self.prices_arg, "--format", "json")
+        self.assertEqual(code, 0, stderr)
+        report = json.loads(stdout)
+        self.assertEqual(report["totals"]["requests"], 11)
+        self.assertEqual(report["totals"]["retry_requests"], 1)
+        self.assertEqual(report["totals"]["loop_requests"], 1)
+        self.assertEqual(report["totals"]["estimated_usage_requests"], 2)
+        self.assertGreater(report["totals"]["local_compute_seconds"], 0)
+        self.assertGreater(report["totals"]["unused_tool_schema_tokens"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
-

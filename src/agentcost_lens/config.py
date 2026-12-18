@@ -62,6 +62,7 @@ class GuardrailsConfig:
     max_pending: int = 2048
     max_storage_mb: float = 100.0
     max_total_overhead_latency_ms: float = 5000.0
+    max_total_overhead_gpu_seconds: float = 120.0
     max_daily_enrichment_calls: int = 20
     max_daily_enrichment_tokens: int = 30_000
     retry_window_seconds: float = 600.0
@@ -182,6 +183,9 @@ def load_config(
         max_total_overhead_latency_ms=_number(
             guard_raw, "max_total_overhead_latency_ms", 5000.0, minimum=0.0
         ),
+        max_total_overhead_gpu_seconds=_number(
+            guard_raw, "max_total_overhead_gpu_seconds", 120.0, minimum=0.0
+        ),
         max_daily_enrichment_calls=_integer(
             guard_raw, "max_daily_enrichment_calls", 20, minimum=0
         ),
@@ -238,4 +242,3 @@ def load_config(
 
 def with_overrides(config: LensConfig, **changes: Any) -> LensConfig:
     return replace(config, **changes)
-

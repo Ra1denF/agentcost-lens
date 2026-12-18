@@ -301,13 +301,27 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
     if args.port is not None:
         config.proxy.port = args.port
     prices = _load_prices(config)
-    collector = Collector(config, price_table=prices, tokenizer=get_tokenizer())
+    db = Database(config.db_path)
+    enrichment_service = None
+    if config.enrichment.enabled and config.enrichment.auto_on_session_end:
+        from .enrich import EnrichmentService
+
+        enrichment_service = EnrichmentService(config, db, prices)
+    collector = Collector(
+        config,
+        db=db,
+        price_table=prices,
+        tokenizer=get_tokenizer(),
+        enricher=enrichment_service,
+    )
     server = ProxyServer(config, collector=collector)
     print(f"AgentCost Lens 旁路代理已启动: http://{server.host}:{server.port}")
     print(f"  上游: {config.proxy.upstream}  ·  provider={config.proxy.provider}")
     print(f"  数据库: {config.db_path}")
     print("  请将客户端的 base_url 指向本代理，并设置 X-AgentCost-Session-Id / X-AgentCost-Task-Id 请求头。")
     print("  代理仅透传；不会修改请求 body，也不会向模型附加统计要求。Ctrl+C 停止并 flush。")
+    if enrichment_service is not None:
+        print("  可选本地小模型增强: 已启用（仅在会话结束后由独立后台线程按采样/日限额运行；默认关闭）。")
     sys.stdout.flush()
     try:
         server.serve_forever()
@@ -315,6 +329,8 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
         print("\n正在停止代理…")
     finally:
         collector.close(5)
+        if enrichment_service is not None:
+            enrichment_service.close(5)
     return 0
 
 
@@ -433,9 +449,10 @@ def _cmd_enrich(args: argparse.Namespace) -> int:
     db = Database(config.db_path)
     result = run_manual_enrichment(config, db, args.session_id, prices)
     status = result.get("status")
-    if status == "ok":
+    if status in {"ok", "ok_estimated"}:
         print(f"本地小模型摘要完成（{result.get('model')} · {result.get('latency_ms', 0):.0f} ms · "
-              f"输入 {result.get('input_tokens', 0)} / 输出 {result.get('output_tokens', 0)} Token）")
+              f"输入 {result.get('input_tokens', 0)} / 输出 {result.get('output_tokens', 0)} Token"
+              + ("，估算值" if result.get("is_estimated") else "，来自本地引擎 usage") + "）")
         print("")
         print(result.get("summary") or "")
         for suggestion in result.get("suggestions") or []:
@@ -444,7 +461,9 @@ def _cmd_enrich(args: argparse.Namespace) -> int:
         print("提示：以上是本地小模型的语义摘要/建议，不参与任何 Token 或费用统计；所有统计均来自确定性代码。")
     else:
         print(f"未运行本地小模型：{result.get('reason') or status}")
-    return 0 if status in {"ok", "skipped", "disabled"} else 1
+    if result.get("degraded"):
+        print(f"护栏提示：已自动降级为纯规则模式（{result.get('degrade_reason') or result.get('degraded')}）。")
+    return 0 if status in {"ok", "ok_estimated", "skipped"} else 1
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:

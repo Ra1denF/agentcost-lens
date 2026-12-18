@@ -1,0 +1,54 @@
+# AgentCost Lens 示例配置。复制到 ~/.agentcost-lens/config.toml，或通过 --config 指定。
+# 默认值是安全基线：本地存储、只存元数据、不启用本地小模型增强。
+
+[storage]
+db_path = "lens.sqlite3"
+prices_path = "prices.toml"
+currency = "USD"
+
+[guardrails]
+max_queue_size = 4096
+max_pending = 2048
+max_storage_mb = 100.0
+# 主流程 hook 累计阻塞耗时上限（毫秒）；超过后可选小模型增强自动降级为纯规则模式
+max_total_overhead_latency_ms = 5000.0
+# 可选本地增强的累计推理秒数上限（GPU 占用代理指标）
+max_total_overhead_gpu_seconds = 120.0
+max_daily_enrichment_calls = 20
+max_daily_enrichment_tokens = 30000
+# 同会话、同请求指纹在多少秒内再次出现视为一次重试
+retry_window_seconds = 600.0
+# 同工具、同参数哈希在该时间窗内重复达到阈值视为疑似循环
+loop_window_seconds = 600.0
+loop_repeat_threshold = 3
+
+[proxy]
+host = "127.0.0.1"
+port = 8787
+# 示例为本地 Ollama 的 OpenAI 兼容端点；使用 OpenAI 时改为 https://api.openai.com
+upstream = "http://127.0.0.1:11434"
+provider = "ollama"
+timeout_seconds = 300.0
+connect_timeout_seconds = 15.0
+
+[dashboard]
+host = "127.0.0.1"
+port = 8788
+
+[enrichment]
+# 默认关闭；手动 `agentcost enrich --session ...` 是一次显式按需开启，仍受所有上限约束。
+enabled = false
+auto_on_session_end = false
+provider = "ollama"          # ollama | llamacpp
+model = ""                   # 例如 "qwen2.5:7b"；为空时 enrich 会安全跳过
+endpoint = "http://127.0.0.1:11434"
+sample_rate = 0.1            # 仅用于自动触发；手动触发不采样，仍受日限额约束
+daily_limit = 20             # 与 guardrails.max_daily_enrichment_calls 取较小值
+timeout_seconds = 15.0
+allow_remote_endpoint = false
+max_output_chars = 4000
+
+# 可选：整体请求体 / 响应捕获上限（字节）；超出则跳过解析，转发不受影响
+# max_request_bytes = 16777216
+# max_response_capture_bytes = 16777216
+# max_stream_output_chars = 500000

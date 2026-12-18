@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -721,6 +722,51 @@ cache_write = 0.0
         (directory / "example_prices.toml").write_text(prices_text, encoding="utf-8", newline="\n")
     shutil.copyfile(EXAMPLES / "example_session.jsonl", EXAMPLES / "session.jsonl")
     shutil.copyfile(EXAMPLES / "example_prices.toml", EXAMPLES / "prices.toml")
+    # A small SQLite application log table for demonstrating import-sqlite.
+    sqlite_path = EXAMPLES / "app_logs.sqlite3"
+    if sqlite_path.exists():
+        sqlite_path.unlink()
+    connection = sqlite3.connect(sqlite_path)
+    try:
+        connection.execute(
+            "CREATE TABLE logs (id INTEGER PRIMARY KEY, session_id TEXT, task_id TEXT, logged_at TEXT, payload TEXT)"
+        )
+        for index, row in enumerate(rows, start=1):
+            if isinstance(row.get("request"), dict) and isinstance(row.get("response"), dict):
+                request_payload = row["request"]
+                response_payload = row["response"]
+            else:
+                # Flat fallback rows (no usage) become a standard exchange envelope.
+                request_payload = {
+                    "model": row.get("model"),
+                    "messages": row.get("messages", []),
+                    "tools": row.get("tools", []),
+                }
+                response_payload = {
+                    "choices": [
+                        {
+                            "message": {"role": "assistant", "content": row.get("response", "")},
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            payload = {
+                "request_id": row.get("request_id"),
+                "timestamp": row.get("timestamp"),
+                "provider": row.get("provider", "openai"),
+                "status": row.get("status", "ok"),
+                "latency_ms": row.get("latency_ms"),
+                "request": request_payload,
+                "response": response_payload,
+            }
+            payload = {key: value for key, value in payload.items() if value is not None}
+            connection.execute(
+                "INSERT INTO logs(id, session_id, task_id, logged_at, payload) VALUES (?, ?, ?, ?, ?)",
+                (index, row.get("session_id"), row.get("task_id"), row.get("timestamp"), json.dumps(payload, ensure_ascii=False)),
+            )
+        connection.commit()
+    finally:
+        connection.close()
     print(f"Wrote {len(rows)} synthetic exchanges to {EXAMPLES} and {DATA}")
 
 

@@ -114,11 +114,13 @@ class Collector:
         db: Database | None = None,
         price_table: PriceTable | None = None,
         tokenizer: TokenCounter | None = None,
+        enricher: Any | None = None,
     ) -> None:
         self.config = config
         self.db = db or Database(config.db_path)
         self.price_table = price_table if price_table is not None else PriceTable(source="no-prices")
         self.tokenizer = tokenizer or get_tokenizer()
+        self._enricher = enricher
         self._key = self.db.fingerprint_key()
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue(
             maxsize=config.guardrails.max_queue_size
@@ -304,6 +306,14 @@ class Collector:
                         f"{guard.max_total_overhead_latency_ms:.3f} ms; optional LLM enrichment disabled"
                     ),
                     metric="plugin_overhead_latency_ms",
+                )
+            elif gpu_total > guard.max_total_overhead_gpu_seconds:
+                state = database.set_degrade_state(
+                    reason=(
+                        f"cumulative local-enrichment inference seconds {gpu_total:.3f} s exceed limit "
+                        f"{guard.max_total_overhead_gpu_seconds:.3f} s; optional LLM enrichment disabled"
+                    ),
+                    metric="plugin_overhead_gpu_seconds",
                 )
         database.record_metrics(
             overhead_tokens=float(token_total),
@@ -532,7 +542,7 @@ class Collector:
                 )
                 if not self._enqueue("record", record):
                     break
-            return self._enqueue(
+            queued = self._enqueue(
                 "session_end",
                 {
                     "session_id": sid,
@@ -541,6 +551,15 @@ class Collector:
                     "task_id": task_id,
                 },
             )
+            if queued and self._enricher is not None:
+                try:
+                    # Optional implementation contract: non-blocking notify. The
+                    # EnrichmentService only enqueues and a separate worker calls
+                    # the local model after sampling/guardrail checks.
+                    self._enricher.notify_session_end(sid, status=status)
+                except Exception:
+                    self._error()
+            return queued
         except Exception:
             self._error()
             return False

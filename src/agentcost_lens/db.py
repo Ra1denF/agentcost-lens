@@ -902,6 +902,20 @@ class Database:
             row = conn.execute("SELECT COUNT(*) AS n FROM requests").fetchone()
         return int(row["n"]) if row else 0
 
+    def has_session_requests(self, session_id: str) -> bool:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM requests WHERE session_id=? LIMIT 1", (session_id,)
+            ).fetchone()
+        return row is not None
+
+    def get_filter_options(self) -> dict[str, list[str]]:
+        with self._connection() as conn:
+            sessions = [str(row[0]) for row in conn.execute("SELECT DISTINCT session_id FROM requests ORDER BY session_id").fetchall()]
+            tasks = [str(row[0]) for row in conn.execute("SELECT DISTINCT task_id FROM requests ORDER BY task_id").fetchall()]
+            models = [str(row[0]) for row in conn.execute("SELECT DISTINCT model FROM requests ORDER BY model").fetchall()]
+        return {"session_ids": sessions, "task_ids": tasks, "models": models}
+
     # -- metrics -----------------------------------------------------------
     def record_metrics(
         self,
@@ -969,7 +983,8 @@ class Database:
         with self._connection() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens "
-                "FROM enrichment_runs WHERE timestamp LIKE ?",
+                "FROM enrichment_runs WHERE timestamp LIKE ? "
+                "AND status IN ('ok', 'error', 'ok_estimated')",
                 (f"{day}%",),
             ).fetchone()
         return (int(row["calls"]) if row else 0, int(row["tokens"]) if row else 0)
