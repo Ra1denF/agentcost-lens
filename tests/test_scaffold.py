@@ -268,7 +268,22 @@ class TokenizerTests(unittest.TestCase):
         self.assertGreater(tokenizer.count_json({"type": "function", "function": {"name": "x"}}), 5)
 
     def test_environment_cannot_force_unavailable_backend_to_fail(self) -> None:
-        self.assertEqual(get_tokenizer("made-up").name, "heuristic-v1")
+        self.assertEqual(get_tokenizer("made-up").name, "heuristic-v2")
+
+    def test_calibrated_v2_and_legacy_v1_are_explicitly_selectable(self) -> None:
+        v2 = get_tokenizer("heuristic-v2")
+        v1 = get_tokenizer("heuristic-v1")
+        self.assertEqual(v2.name, "heuristic-v2")
+        self.assertEqual(v1.name, "heuristic-v1")
+        self.assertEqual(get_tokenizer().name, "heuristic-v2")
+        # v2 groups punctuation/word pieces like BPE instead of charging one
+        # token per symbol; legacy v1 remains available to reproduce old rows.
+        schema = '{"name":"read_file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}'
+        self.assertLess(v2.count_text(schema), v1.count_text(schema))
+        self.assertEqual(v1.count_text("hello world"), 4)
+        self.assertEqual(v2.count_text("hello world"), 2)
+        self.assertEqual(v2.count_text(""), 0)
+        self.assertEqual(v2.count_text("a" * 20), 4)
 
 
 class PrivacyAndModelTests(unittest.TestCase):
@@ -368,7 +383,7 @@ class PrivacyAndModelTests(unittest.TestCase):
             fingerprint_key=self.key,
         )
         self.assertTrue(record.is_estimated)
-        self.assertEqual(record.usage_source, "tokenizer:heuristic-v1")
+        self.assertEqual(record.usage_source, "tokenizer:heuristic-v2")
         self.assertEqual(record.input_tokens, analysis.context_breakdown.total())
         self.assertGreater(record.output_tokens, 0)
         self.assertIsNone(record.estimated_cost)
@@ -426,4 +441,3 @@ class PrivacyAndModelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

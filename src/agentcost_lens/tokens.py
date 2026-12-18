@@ -1,8 +1,9 @@
 """Deterministic local token counting.
 
-The default backend is a small, dependency-free heuristic. It never calls a
-network or a model and every count derived from it is labelled as an estimate.
-An optional tiktoken backend can be enabled explicitly by the operator.
+The default backend is a small, dependency-free calibrated heuristic. It never
+calls a network or a model and every count derived from it is labelled as an
+estimate. An optional tiktoken backend can be enabled explicitly by the
+operator. The uncalibrated v1 heuristic remains available for reproduction.
 """
 
 from __future__ import annotations
@@ -47,15 +48,95 @@ def _is_cjk(ch: str) -> bool:
 
 
 class HeuristicTokenizer:
-    """Offline, deterministic approximation (roughly 4 ASCII chars / token).
+    """Offline, calibrated BPE approximation (``heuristic-v2``).
 
-    - CJK characters count as one token each.
-    - ASCII/Unicode alphanumeric runs count as ``max(1, ceil(len / 4))``.
-    - Punctuation and JSON structural characters count as one each.
-    - Newlines/tabs count as one; other whitespace is mostly absorbed.
+    ``heuristic-v1`` counted every punctuation mark as a full token and every
+    short word as a full token. A calibration against an independently
+    available 32K byte-level BPE tokenizer showed that v1 over-estimated
+    English prose by ~42% and compact tool schemas by ~75%. v2 groups
+    punctuation and word pieces closer to BPE behaviour:
 
-    It is intentionally conservative for tool schemas (JSON punctuation is
-    visible). Use an explicit tiktoken backend or provider usage for billing.
+    - word runs count as ``(len + 2) // 5`` (at least 1);
+    - digit runs count as ``ceil(len / 3)``;
+    - runs of punctuation/symbols count as ``ceil(len / 3)``;
+    - CJK characters and newlines/tabs count as one each; other whitespace is
+      absorbed.
+
+    This is still a deterministic *estimate*, not a real model tokenizer and
+    not a vendor-specific guarantee. Provider usage is always preferred; an
+    explicit tiktoken/custom tokenizer should be used when exact counts matter.
+    """
+
+    name = "heuristic-v2"
+
+    def count_text(self, text: str) -> int:
+        if not text:
+            return 0
+        if not isinstance(text, str):
+            text = str(text)
+        units = 0.0
+        i = 0
+        length = len(text)
+        while i < length:
+            ch = text[i]
+            if ch.isspace():
+                if ch in "\n\r\t":
+                    units += 1
+                    i += 1
+                else:
+                    while i < length and text[i].isspace() and text[i] not in "\n\r\t":
+                        i += 1
+                continue
+            if _is_cjk(ch):
+                units += 1
+                i += 1
+                continue
+            if ch.isalnum():
+                end = i + 1
+                while end < length and text[end].isalnum() and not _is_cjk(text[end]):
+                    end += 1
+                # Split letter and digit runs: BPE vocabularies commonly merge
+                # digits in small groups, while letters behave like word pieces.
+                pos = i
+                while pos < end:
+                    is_digit = text[pos].isdigit()
+                    stop = pos + 1
+                    while stop < end and text[stop].isdigit() == is_digit:
+                        stop += 1
+                    run_len = stop - pos
+                    if is_digit:
+                        units += max(1, math.ceil(run_len / 3))
+                    else:
+                        units += max(1, (run_len + 2) // 5)
+                    pos = stop
+                i = end
+                continue
+            # Consecutive punctuation/symbols usually merge into a few BPE
+            # tokens (quotes + braces, operators, Markdown markers), not one per
+            # character. Group them and charge roughly one per three characters.
+            end = i + 1
+            while (
+                end < length
+                and not text[end].isspace()
+                and not text[end].isalnum()
+                and not _is_cjk(text[end])
+            ):
+                end += 1
+            units += math.ceil((end - i) / 3)
+            i = end
+        return max(1, int(round(units))) if text else 0
+
+    def count_json(self, value: Any) -> int:
+        if isinstance(value, str):
+            return self.count_text(value)
+        return self.count_text(compact_json(value))
+
+
+class LegacyHeuristicTokenizerV1:
+    """Original uncalibrated heuristic, retained for reproducing old records.
+
+    Select explicitly with ``AGENTCOST_LENS_TOKENIZER=heuristic-v1``. It is
+    known to over-estimate English and JSON tool schemas substantially.
     """
 
     name = "heuristic-v1"
@@ -86,12 +167,8 @@ class HeuristicTokenizer:
                 start = i
                 while i < length and text[i].isalnum() and not _is_cjk(text[i]):
                     i += 1
-                run_len = i - start
-                # Slight discount for short natural-language words ("hello"
-                # is one common BPE token) while long identifiers split.
-                units += max(1, math.ceil(run_len / 4))
+                units += max(1, math.ceil((i - start) / 4))
                 continue
-            # JSON brackets, quotes, underscores, operators, emoji, etc.
             units += 1
             i += 1
         return max(1, int(round(units))) if text else 0
@@ -142,7 +219,9 @@ def get_tokenizer(backend: str | None = None, *, encoding: str = "cl100k_base") 
     """Resolve the tokenizer backend without silently downloading anything."""
 
     selected = (backend or os.environ.get("AGENTCOST_LENS_TOKENIZER") or "heuristic").strip().lower()
-    if selected in ("heuristic", "heuristic-v1", "estimate", "auto"):
+    if selected in ("heuristic-v1", "legacy", "heuristic-legacy"):
+        return LegacyHeuristicTokenizerV1()
+    if selected in ("heuristic", "heuristic-v2", "v2", "estimate", "auto"):
         return HeuristicTokenizer()
     if selected in ("tiktoken", "tiktoken:cl100k_base", "cl100k_base", "o200k_base"):
         if ":" in selected:
@@ -159,4 +238,3 @@ def get_tokenizer(backend: str | None = None, *, encoding: str = "cl100k_base") 
         except Exception:
             return HeuristicTokenizer()
     return HeuristicTokenizer()
-

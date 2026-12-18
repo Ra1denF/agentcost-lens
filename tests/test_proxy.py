@@ -399,7 +399,7 @@ class ProxyTests(unittest.TestCase):
         record = self.db.get_records(session_id="proxy-session")[0]
         self.assertTrue(record.streamed)
         self.assertTrue(record.is_estimated)
-        self.assertEqual(record.usage_source, "tokenizer:heuristic-v1")
+        self.assertEqual(record.usage_source, "tokenizer:heuristic-v2")
         self.assertEqual(record.cache_read_tokens, 0)
         self.assertEqual(record.input_tokens, record.context_breakdown.total())
         self.assertEqual(record.input_tokens, record.context_breakdown.history + record.context_breakdown.system + record.tool_schema_tokens)

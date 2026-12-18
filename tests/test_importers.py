@@ -247,7 +247,7 @@ class ImporterTests(unittest.TestCase):
 
         estimated = by_session["import-estimated"]
         self.assertTrue(estimated.is_estimated)
-        self.assertEqual(estimated.usage_source, "tokenizer:heuristic-v1")
+        self.assertEqual(estimated.usage_source, "tokenizer:heuristic-v2")
         self.assertEqual(estimated.input_tokens, estimated.context_breakdown.total())
         self.assertGreater(estimated.output_tokens, 0)
         self.assertIsNotNone(estimated.estimated_cost)
@@ -414,4 +414,3 @@ class ImporterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

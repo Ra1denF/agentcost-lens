@@ -2,7 +2,7 @@
 
 **本地优先、轻量的 Agent Token 成本与上下文浪费透视工具。**
 
-> v0.2.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
+> v0.3.0 · Python 3.11+ · 零第三方运行时依赖 · SQLite · 默认不上传任何数据
 
 AgentCost Lens 回答三个具体问题：
 
@@ -30,7 +30,8 @@ AgentCost Lens 回答三个具体问题：
 | 本地小模型增强可关闭且不阻塞主流程 | 默认 `enabled=false`；手动 `enrich` 才显式调用；自动模式仅在会话结束后由独立后台线程 + 有界队列执行；`tests/test_enrich.py` 用延迟 0.35s 的假模型验证 `on_session_end` 不等待 |
 | 自监控指标与降级策略 | `plugin_overhead_tokens`、`plugin_overhead_latency_ms`、`plugin_overhead_gpu_seconds`、`plugin_storage_mb`；存储 / 延迟 / 本地推理秒数 / 每日调用数 / 每日 Token 超限后自动降级为纯规则模式 |
 | 桌面悬浮窗 | `agentcost floating`（别名 `float`）启动置顶无边框 HUD，默认每 10 秒自动刷新；展示费用、缓存读取/命中、Schema 占比/未用、重试循环、插件开销；支持会话/任务/模型筛选；`tests/test_floating.py` 覆盖数据刷新、格式和真实 Tk 定时器 |
-| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、98 个自动化测试 |
+| README、示例日志、测试与运行说明 | 本文件、[examples/session.jsonl](examples/session.jsonl)、[examples/app_logs.sqlite3](examples/app_logs.sqlite3)、[examples/prices.toml](examples/prices.toml)、[examples/config.toml](examples/config.toml)、99 个自动化测试 |
+| 估算准确率核验 | 用本地真实 32K BPE 参考量化并校准出 `heuristic-v2`；默认实现相对参考的 Schema 加权偏差约 +4.6%，详细边界见 [估算准确率核验](#估算准确率核验v030) 与 [核验报告](docs/accuracy-report.md) |
 
 技术栈说明：原建议中的 Typer/Rich、FastAPI 并非硬性要求。为了让 MVP 真正轻量、可完全离线运行，本项目只用 Python 标准库实现了 CLI（`argparse`）、本地 Web Dashboard（`http.server` + 内嵌 HTML/CSS/JS）和本地模型 HTTP 客户端；SQLite 也是标准库自带。保持模块边界清晰，后续可直接在 TypeScript/IDE 插件中复用 HTTP API 与报告 JSON。
 
@@ -92,10 +93,10 @@ python -m pip install -e ".[dev,tiktoken]"
 
 在合成示例中，首屏应看到：
 
-- 估算费用约 **$0.0325**；11 个请求全部已定价；其中 2 个请求因缺少 usage 被明确标记为本地估算值。
-- 缓存读取占全部 Token 约 **51.5%**，输入缓存命中率约 **54.9%**。
-- 工具 Schema 占输入 Token 约 **27.6%**；**未使用 Schema 占输入 Token 约 19.1%**（7,401 Token，占已注入 Schema 的 69.3%），按基础输入单价上限估算可节省约 **$0.006228**。
-- 重试 / 循环命中 2 个请求，涉及已定价费用约 **$0.0117**（占已定价估算费用 36.1%）；这是一个上限提示，不等于全部可节省金额。
+- 估算费用约 **$0.0267**；11 个请求全部已定价；其中 2 个请求因缺少 usage 被明确标记为本地估算值。
+- 缓存读取占全部 Token 约 **50.0%**，输入缓存命中率约 **54.8%**。
+- 工具 Schema 占输入 Token 约 **23.7%**；**未使用 Schema 占输入 Token 约 16.5%**（4,455 Token，占已注入 Schema 的 69.5%），按基础输入单价上限估算可节省约 **$0.003752**。
+- 重试 / 循环命中 2 个请求，涉及已定价费用约 **$0.009842**（占已定价估算费用 36.9%）；这是一个上限提示，不等于全部可节省金额。
 - 本地 Ollama 推理算力合计 **10.20 s**（通过 `prompt_eval_duration + eval_duration` 或 `total_duration` 读取）。
 - 插件额外 API Token **0**，本地增强 Token 0，阻塞延迟为微秒级，SQLite 存储约 0.10 MB。
 
@@ -354,7 +355,7 @@ python -m agentcost_lens floating --db .agentcost-out/demo.sqlite3 --prices exam
 **环境要求与验证**
 
 - Tkinter 属于 Python 标准库；Windows 官方 Python 3.11 自带（本机 `tk 8.6` 已验证）。Debian/Ubuntu 如果缺少 Tk 可安装 `python3-tk`。没有可用 Tk / 图形桌面时命令会给出明确中文错误并以退出码 2 结束，不会留下异常堆栈。
-- 自动化测试使用 0.5 秒间隔驱动**真实 Tk 事件循环**验证连续刷新与关闭；另外做了真实 10 秒刷新验收：HUD 显示 12 个请求 / `$0.0367`（更新于 10:06:56），在 10:07:00 向同一 SQLite 插入第 13 个请求，10:07:11 再截图时已显示 13 个请求 / `$0.0397`（更新于 10:07:06），无需手动刷新或重启。
+- 自动化测试使用 0.5 秒间隔驱动**真实 Tk 事件循环**验证连续刷新与关闭；另外做了真实 10 秒刷新验收：校准后的 HUD 显示 11 个请求 / `$0.0267`（更新于 10:24:52），在 10:24:56 向同一 SQLite 插入第 12 个请求后，10:25:08 再截图时已自动显示 12 个请求 / `$0.0298`（更新于 10:25:02），无需手动刷新或重启。
 - 截图见 [docs/floating-widget.png](docs/floating-widget.png)（合成的 11 请求 demo 数据）。
 
 ---
@@ -479,8 +480,9 @@ estimated_cost =
 
 ### 工具 Schema Token 与未调用浪费
 
-- 对请求中每个 `tools` 定义做规范紧凑 JSON 序列化（排序键、UTF-8、无多余空白），再用本地 tokenizer 计数后求和。**工具 schema token 与上下文构成始终是 tokenizer 估算**，不来自提供商或模型；默认 `heuristic-v1` 是纯 Python 保守近似（英文约 4 字符/token、CJK 约 1 字/token、JSON 结构符号逐个计数），可能高估 schema 大小，应看趋势而不是把它当账单。
-- 可选 `tiktoken` 后端：设置 `AGENTCOST_LENS_TOKENIZER=tiktoken` 且安装 `tiktoken` 并配置 `TIKTOKEN_CACHE_DIR`，或显式设置 `AGENTCOST_LENS_TIKTOKEN_DOWNLOAD=1` 允许首次下载；加载失败自动回退到 heuristic。默认从不悄悄联网下载。
+- 对请求中每个 `tools` 定义做规范紧凑 JSON 序列化（排序键、UTF-8、无多余空白），再用本地 tokenizer 计数后求和。**工具 schema token 与上下文构成始终是 tokenizer 估算**，不来自提供商或模型。
+- 默认 `heuristic-v2` 是校准后的纯 Python 近似：字母词片约 5 字符/token、连续标点/符号约 3 个/token、数字约 3 位/token、CJK 字符约 1 个/token。它仍不是模型真实 tokenizer，具体实测偏差与适用边界见下方“估算准确率核验”。旧版 `heuristic-v1` 可设 `AGENTCOST_LENS_TOKENIZER=heuristic-v1` 复现旧数据或做对照，但已知对英文与工具 Schema 严重高估（Schema +75%），不应再用于新数据。
+- 可选 `tiktoken` 后端：设置 `AGENTCOST_LENS_TOKENIZER=tiktoken` 且安装 `tiktoken` 并配置 `TIKTOKEN_CACHE_DIR`，或显式设置 `AGENTCOST_LENS_TIKTOKEN_DOWNLOAD=1` 允许首次下载；加载失败自动回退到 `heuristic-v2`。默认从不悄悄联网下载。需要严格计费对账时，优先使用实测 usage 或与模型匹配的 tokenizer。
 - 在**同一请求**内，按实际 `tool_calls` 的 `name` 匹配注入工具：未匹配上的工具 schema token 计为未使用。工具调用可在响应中、也可通过 `on_tool_call` 补充；重复定义同名会合并 token。未定义的工具调用仍被记录与归因。
 - 未使用 Schema 的可节省估算 = 未使用 schema token × 该模型基础输入单价（按模型分别计价），再汇总。它未建模缓存折扣、是否可被真正移除、以及移除后的行为变化，是**上限提示**，不是账单承诺，也不自动执行任何裁剪。
 - `context_breakdown`：`system`（`system`/`developer` 消息与标签）、`tools`（工具 schema token）、`history`（其余消息，包括 tool 消息）、`memory`（`role=memory`、显式 `context_type/kind/channel=memory` 消息或顶层请求 `memory`）、`retrieved`（同理的 `retrieved/retrieval/rag` 或顶层 `retrieved`）。无法确定的 RAG 文本不会被模型猜测分类；请用显式标签。显式上下文覆盖率 = `context_total / total_input_tokens`，报告会展示未分解比例（估算偏差、包装层、图片、未标记内容等）。
@@ -564,7 +566,7 @@ SQLite 使用 WAL 与 `busy_timeout=10000`；采集热路径仅在后台线程�
 | `AGENTCOST_LENS_CONFIG` | 配置文件路径 |
 | `AGENTCOST_LENS_DB` | SQLite 数据库路径 |
 | `AGENTCOST_LENS_PRICES` | 价格表 TOML 路径 |
-| `AGENTCOST_LENS_TOKENIZER` | `heuristic`（默认）或 `tiktoken` / `o200k_base` / `cl100k_base`；未知值安全回退 heuristic |
+| `AGENTCOST_LENS_TOKENIZER` | `heuristic` / `heuristic-v2`（默认）、旧版 `heuristic-v1`（不推荐新数据），或 `tiktoken` / `o200k_base` / `cl100k_base`；未知值安全回退 `heuristic-v2` |
 | `AGENTCOST_LENS_TIKTOKEN_DOWNLOAD` | `1/true` 允许 tiktoken 首次联网下载编码文件（默认不允许） |
 | `TIKTOKEN_CACHE_DIR` | tiktoken 的本地编码缓存目录；未显式允许下载时必须已有本地缓存 |
 | `NO_COLOR` | 禁用终端颜色（与 `--no-color` 等效；非 TTY 自动无色） |
@@ -589,6 +591,45 @@ SQLite 使用 WAL 与 `busy_timeout=10000`；采集热路径仅在后台线程�
 
 ---
 
+## 估算准确率核验（v0.3.0）
+
+完整报告、样本说明与字段级结果见 [docs/accuracy-report.md](docs/accuracy-report.md)。核验使用本地真实 BPE tokenizer 作为参考；**该参考不是 OpenAI 的 cl100k/o200k，也不是供应商账单**，结果不能无条件外推到其他模型。
+
+- **参考**：本机开发工具扩展附带的 32K 字节级 BPE `tokenizer.json`（`vocab=32000`、`merges=31757`，DeepSeek-Coder 家族），SHA-256 `ef48ebdc…b02ce141`。它不打包进 AgentCost Lens，核验脚本需显式指定或在本机自动发现。
+- **已确认**：受支持形状的 usage 归一化与费用公式是确定性的；99 个自动化测试通过。**没有真实供应商账单/API 调用可对账**，所以真实金额准确率仍不能确认。
+- **发现并修复**：旧版默认 `heuristic-v1` 在参考上把英文高估约 42%、工具 Schema 高估约 75%；这使 Schema 占比与未使用浪费显著偏高。v0.3.0 默认切换为校准后的 `heuristic-v2`，并保留 `AGENTCOST_LENS_TOKENIZER=heuristic-v1` 仅用于复现旧结果。
+
+| 样本类别 | 样本数 | v1 加权偏差 | v2 加权偏差 | v2 WAPE | v2 单样本 APE 范围 |
+|---|---:|---:|---:|---:|---:|
+| demo 英文自然文本 | 63 | +41.9% | **+6.2%** | 8.0% | 0–27.6% |
+| 中文混合技术文本（README） | 183 | +7.9% | **−0.5%** | 9.5% | 0–34.5% |
+| demo 工具 Schema（JSON） | 11 | +75.1% | **+4.6%** | 4.9% | 2.0–8.3% |
+| demo 工具返回 | 6 | +26.2% | −7.5% | 11.2% | 3.1–16.7% |
+| 补充英文（小样本） | 8 | +53.9% | +10.0% | 10.0% | 0–23.1% |
+| 补充纯中文段落（小样本） | 5 | +29.7% | **+29.3%** | 29.3% | 20.8–38.6% |
+| 补充工具 Schema（小样本） | 4 | +84.5% | **+3.5%** | 3.5% | 2.5–4.3% |
+
+**Demo 聚合指标对比**（同一份重新生成的 demo，输入总量 27,037 Token；reference 用真实 BPE 重算工具 Schema）：
+
+| 指标 | v1 | v2（当前） | reference | v2 相对 reference |
+|---|---:|---:|---:|---:|
+| 注入工具 Schema Token | 10,677 | 6,407 | 6,129 | +4.5% |
+| 工具 Schema 占输入 | 39.49% | **23.70%** | 22.67% | +4.5% |
+| 未用 Schema Token | 7,401 | 4,455 | 4,248 | +4.9% |
+| 上下文浪费率 | 27.37% | **16.48%** | 15.71% | +4.9% |
+| 未用 Schema 可节省上限 | $0.006228 | **$0.003752** | $0.003565 | +5.2% |
+
+无 usage 的 fallback 请求（`sess-report-0412`）：v1 输入估算 2,774 vs 参考 1,860（+49.1%）；v2 为 1,988 vs 1,860（**+6.9%**）。输出 v2 为 49 vs 46（+6.5%）。
+
+**解读与边界**
+
+- 工具 Schema 是未用浪费与可节省上限的核心来源；v2 在 15 个工具样本上的绝对误差约 2%–8.3%，明显优于 v1。英文与工具返回平均误差约 6%–11%，但个别样本可达 ~28%。
+- 中文**不能笼统承诺低误差**：混合中英技术文本平均接近无偏，但纯中文小样本仍高估约 29%；中文占比高的负载请自行抽样对照你的模型 tokenizer。
+- 仍未验证：OpenAI/Anthropic/其他模型专属 tokenizer 的偏差；真实本地模型输出的 usage 采集；真实供应商账单。价格表是操作者配置的，demo 价格是合成演示。需要精确时请用供应商 usage、`AGENTCOST_LENS_TOKENIZER=tiktoken`（本机缓存词表）或自定义 `TokenCounter`，不要把估算用于财务对账。
+- 复现：`py -3.11 scripts\verify_accuracy.py --json .agentcost-out\accuracy-probe.json`（脚本位于 [scripts/verify_accuracy.py](scripts/verify_accuracy.py)，冻结语料见 [scripts/accuracy_corpus.json](scripts/accuracy_corpus.json)）。
+
+---
+
 ## 测试与验证
 
 ```powershell
@@ -596,7 +637,7 @@ $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 ```
 
-当前共 **98 个测试**（约 33 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游、假本地模型服务器和真实 Tk 事件循环，不向真实 API 发送请求。
+当前共 **99 个测试**（约 30–33 秒，纯本地、无外部网络、无第三方测试依赖）。也可以使用 pytest（若已安装）：`pytest -q`。测试使用标准库 `unittest`，并在本机启动线程化的假上游、假本地模型服务器和真实 Tk 事件循环，不向真实 API 发送请求。
 
 | 测试文件 | 重点覆盖 |
 |---|---|
@@ -622,7 +663,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 | M1 采集层 | 完成 | 异步 hooks、代理与流式转发、JSONL/SQLite 导入、usage 归一化与估算、重试/循环、首次归因测试 |
 | M2 归因与报告 | 完成 | 规则发现、会话/任务/模型/工具聚合、CLI、JSON/CSV/Markdown 导出、合成示例、CLI 端到端测试 |
 | M3 可选增强 | 完成 | 零依赖本地 Dashboard、桌面悬浮窗（默认每 10 秒自动刷新）、带聚合快照与护栏的本地 Ollama/llama.cpp 摘要、采样、每日上限、自动降级 |
-| M4 发布打磨 | 完成（v0.2.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、最终回归与提交；未发布到 PyPI |
+| M4 发布打磨 | 完成（v0.3.0） | README、示例配置 / SQLite 日志、截图、隐私/异常/边界测试、准确率核验与 `heuristic-v2` 校准；未发布到 PyPI |
 
 后续可扩展方向：TypeScript / IDE 插件接入 `/api/report` 或本地 SQLite；更多价格表导入与重新计价；任务自动分类与上下文重要性（必须仍为可选、可解释、默认关闭）；本地价格刷新；Dashboard 上直接显示最近一次本地增强结果；企业级导出 / 多租户不在范围内。
 
@@ -631,7 +672,7 @@ Dashboard 还通过真实浏览器人工验收了 1280×800 桌面视图、规�
 ## 已知限制与非目标
 
 - 不是账单或财务对账系统；价格表静态，估算可能有偏差，最终以供应商账单为准。
-- 默认 heuristic tokenizer 是近似值，尤其工具 schema 里的 JSON 标点可能被高估；需要更接近真实 BPE 估算时显式启用 tiktoken 缓存或注入自定义 `TokenCounter`。
+- 默认 `heuristic-v2` tokenizer 仍是近似值：对本地 32K BPE 参考，英文约高估 6%–10%、工具 Schema 约高估 3.5%–4.6%、混合中文技术文本接近无偏，但纯中文补充样本约高估 29%；对其他模型系列（尤其 OpenAI cl100k/o200k）未实测。需要精确估算时显式启用 tiktoken 缓存、注入自定义 `TokenCounter`，或直接用供应商 usage；不要用估算值对账。
 - 代理只捕获 OpenAI 兼容的 HTTP JSON / SSE 端点；不捕获嵌入、图像、语音、WebSocket，且不解析压缩的上游响应（捕获不到 usage 时保守处理，转发不受影响）。
 - 自动“重试 / 循环”是确定性启发式，不读取供应商内部状态，也不理解语义级重复；可能产生假阳性 / 假阴性，报告均给出触发规则与上限口径。
 - 工具归因费用为均分口径，不是每个工具调用真实的边际成本；未使用 schema 可节省估算按基础输入单价，不建模缓存折扣与实际行为变化。
@@ -655,7 +696,7 @@ agentcost-lens/
 ├─ src/agentcost_lens/
 │  ├─ models.py        领域模型、输入校验、元数据白名单
 │  ├─ config.py        TOML / 环境变量配置
-│  ├─ tokens.py        离线 heuristic 与可选显式 tiktoken
+│  ├─ tokens.py        校准 heuristic-v2 / 旧版 v1 与可选显式 tiktoken
 │  ├─ pricing.py       可配置价格表（Decimal 计算、未定价为 null）
 │  ├─ attribution.py   usage 归一化、上下文/schema 分析、记录构建
 │  ├─ protocol.py      OpenAI / Responses / Anthropic / Ollama 与 SSE 累积
@@ -677,8 +718,11 @@ agentcost-lens/
 │  ├─ app_logs.sqlite3                        SQLite logs 表示例
 │  └─ config.toml                             完整配置模板
 ├─ scripts/generate_examples.py               可复现生成示例 JSONL / SQLite
+├─ scripts/verify_accuracy.py                 与本地真实 BPE 对照的准确率核验脚本
+├─ scripts/accuracy_corpus.json               冻结的中文 / 补充核验语料（不随 README 变化）
 ├─ docs/dashboard.png, docs/dashboard-findings.png, docs/floating-widget.png
-└─ tests/                                     9 个 unittest 文件，共 98 个测试
+├─ docs/accuracy-report.md                    完整准确率核验报告、方法与限制
+└─ tests/                                     9 个 unittest 文件，共 99 个测试
 ```
 
 ---

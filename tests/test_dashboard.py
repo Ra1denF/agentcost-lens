@@ -107,7 +107,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("application/json"))
         payload = json.loads(body)
-        expected = build_report(self.db, price_table=self.prices, tokenizer_name="heuristic-v1")
+        expected = build_report(self.db, price_table=self.prices, tokenizer_name="heuristic-v2")
         # generated_at and self_monitor.samples can differ by time; all analysis must match.
         for key in ("schema_version", "currency", "totals", "sessions", "tasks", "models", "tools", "findings", "notes"):
             self.assertEqual(payload[key], expected[key], key)

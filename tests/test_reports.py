@@ -37,7 +37,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.stats.imported, 11)
         self.assertEqual(self.stats.skipped, 0)
         self.report = build_report(
-            self.db, price_table=self.prices, tokenizer_name="heuristic-v1"
+            self.db, price_table=self.prices, tokenizer_name="heuristic-v2"
         )
 
     def tearDown(self) -> None:
@@ -236,7 +236,7 @@ class ReportTests(unittest.TestCase):
         db = Database(self.root / "unpriced.sqlite3")
         stats = import_jsonl(EXAMPLES / "example_session.jsonl", db)
         self.assertEqual(stats.imported, 11)
-        report = build_report(db, price_table=PriceTable(), tokenizer_name="heuristic-v1")
+        report = build_report(db, price_table=PriceTable(), tokenizer_name="heuristic-v2")
         totals = report["totals"]
         self.assertEqual(totals["priced_requests"], 0)
         self.assertEqual(totals["unpriced_requests"], 11)

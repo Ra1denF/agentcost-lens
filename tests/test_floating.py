@@ -66,7 +66,7 @@ class FloatingModelTests(unittest.TestCase):
     def test_snapshot_loads_same_deterministic_totals_as_full_report(self) -> None:
         snapshot = load_floating_snapshot(self.config)
         report = build_report(
-            Database(self.db_path), price_table=PRICES, tokenizer_name="heuristic-v1"
+            Database(self.db_path), price_table=PRICES, tokenizer_name="heuristic-v2"
         )
         totals = report["totals"]
         monitor = report["self_monitor"]
@@ -106,19 +106,19 @@ class FloatingModelTests(unittest.TestCase):
         })
         self.assertEqual(view["badge"], "LIVE · 10s")
         self.assertEqual(view["cost_label"], "估算费用 · 全部记录")
-        self.assertEqual(view["cost"], "$0.0325")
+        self.assertEqual(view["cost"], "$0.0267")
         self.assertIn("已定价 11/11", view["cost_sub"])
         self.assertIn("2 个估算", view["cost_sub"])
         self.assertIn("不是账单", view["cost_sub"])
-        self.assertIn("$0.006228", view["savings"])
-        self.assertIn("7,401 Token", view["savings"])
-        self.assertEqual(view["cache_value"], "51.5% / 54.9%")
-        self.assertEqual(view["cache_sub"], "21,241 缓存读取 Token")
-        self.assertEqual(view["schema_value"], "27.6%")
-        self.assertEqual(view["schema_sub"], "未用 7,401 tok · 占输入 19.1%")
-        self.assertEqual(view["retry_value"], "$0.0117")
+        self.assertIn("$0.003752", view["savings"])
+        self.assertIn("4,455 Token", view["savings"])
+        self.assertEqual(view["cache_value"], "50.0% / 54.8%")
+        self.assertEqual(view["cache_sub"], "14,829 缓存读取 Token")
+        self.assertEqual(view["schema_value"], "23.7%")
+        self.assertEqual(view["schema_sub"], "未用 4,455 tok · 占输入 16.5%")
+        self.assertEqual(view["retry_value"], "$0.009842")
         self.assertIn("重试 1 · 循环 1", view["retry_sub"])
-        self.assertIn("36.1%", view["retry_sub"])
+        self.assertIn("36.9%", view["retry_sub"])
         self.assertEqual(view["plugin_value"], "额外 API Token 0")
         self.assertIn("本地增强 0 tok", view["plugin_sub"])
         self.assertIn("阻塞 0.000 ms", view["plugin_sub"])
