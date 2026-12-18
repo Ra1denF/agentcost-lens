@@ -359,7 +359,7 @@ agentcost switch on         # 恢复实时采集
 用于本机 **DeepSeek Harness**：不经过 demo 数据，直接读取 DSH 会话日志里的真实 `assistant/message.usage`、请求头注入的 `tools` 与 assistant 的 `tool-call` 块，按本机 DSH usage 插件的 DeepSeek 峰谷 CNY 费率逐次计价，并估算工具 Schema 注入 / 未用浪费 / 可节省理论上限。详细方法与边界见 [docs/dsh-real-mode.md](docs/dsh-real-mode.md)。
 
 ```powershell
-cd C:\Users\77831\Desktop\lea\clauwork\agentcost-lens
+cd agentcost-lens
 $env:PYTHONPATH = "src"
 
 # 一次性真实账本（本机当前已有该库；可重新运行，已导入条目幂等跳过）
@@ -401,8 +401,8 @@ agentcost budget --db .agentcost-out\real\dsh.sqlite3 --clear
 
 # 对比两个会话（自动包含各自所有子代理；--json 可给程序读取）
 agentcost compare --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-cn.toml `
-  --before session-c3b43624-73ff-4723-8a3a-fea211d4c6ed `
-  --after session-70a415cf-2d22-4424-b980-4fcae3ac74b7
+  --before <优化前会话ID> `
+  --after <当前会话ID>
 ```
 
 - **预算**：按数据库保存，按本机本地日 / 月统计**全部记录**，不受会话筛选影响；80% 变琥珀色“预算提醒”，>100% 变红并显示超支金额；HUD 最小化胶囊也带琥珀 / 红状态点与摘要。只做本地提醒，绝不限制供应商调用。报告 `budget` 块包含日 / 月限额、已用、比例、剩余、状态与 alerts；触发时规则发现增加 `budget_alert`。

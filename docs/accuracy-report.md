@@ -109,7 +109,7 @@ demo 中 `sess-report-0412` 的请求缺少 usage，是实际走 tokenizer 估�
 ## 复现方式
 
 ```powershell
-cd C:\Users\77831\Desktop\lea\clauwork\agentcost-lens
+cd agentcost-lens
 $env:PYTHONPATH = "src"
 
 # 本机自动发现参考 tokenizer；也可显式传 --reference-tokenizer PATH

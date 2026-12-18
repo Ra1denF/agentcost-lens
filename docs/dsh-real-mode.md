@@ -4,7 +4,7 @@
 
 ## 数据来源
 
-- 本机 DSH 会话日志：`C:\Users\77831\.dsh\sessions\<workspace>\<session-id>\session.v4.jsonl.zstd`。
+- 本机 DSH 会话日志：`%USERPROFILE%\.dsh\sessions\<workspace>\<session-id>\session.v4.jsonl.zstd`。
 - 逐次调用的真实 usage：每个 `assistant/message` 事件里的 `data.usage`：
   `inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`reasoningTokens`。
 - 当前模型 / 供应商：`request/header` / `request/context` 的路由（并在事件中提供 `message.source` 交叉核对）。
@@ -94,7 +94,7 @@ DSH 日志使用多个连续 zstd frame。`scripts/dsh_usage_bridge.mjs` 在 Nod
 ## 使用
 
 ```powershell
-cd C:\Users\77831\Desktop\lea\clauwork\agentcost-lens
+cd agentcost-lens
 $env:PYTHONPATH = "src"
 
 # 1) 新建真实账本并一次性导入全部 DSH 会话（可省略，只做一次）
@@ -144,8 +144,8 @@ agentcost budget --db .agentcost-out\real\dsh.sqlite3 --clear                   
 
 ```powershell
 agentcost compare --db .agentcost-out\real\dsh.sqlite3 --prices prices\deepseek-cn.toml `
-  --before session-c3b43624-73ff-4723-8a3a-fea211d4c6ed `
-  --after session-70a415cf-2d22-4424-b980-4fcae3ac74b7
+  --before <优化前会话ID> `
+  --after <当前会话ID>
 ```
 
   输出请求数、总费用、每次请求费用、总输入 / 输出、平均输入、缓存命中率、每请求 Schema 注入 / 未用、上下文浪费率、缓存结构参考可省、未定价请求的变化；可用 `--json` 获取完整结果。对比是描述性差异，不自动证明因果（请求量、任务难度、模型可能不同）。
