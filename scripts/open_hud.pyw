@@ -49,7 +49,9 @@ def resolve_options(config_path: Path, session_override: str | None, interval: f
             saved = {}
     db_path = _resolve_path(str(saved.get("db") or ""), DEFAULT_DB)
     prices_path = _resolve_path(str(saved.get("prices") or ""), DEFAULT_PRICES)
-    session = session_override or os.environ.get("DSH_SESSION_ID") or str(saved.get("session_id") or "")
+    environment_session = os.environ.get("DSH_SESSION_ID") or ""
+    session = session_override or environment_session or str(saved.get("session_id") or "")
+    sync_session = environment_session or str(saved.get("sync_session_id") or "") or session
     args = ["floating", "--db", str(db_path), "--prices", str(prices_path), "--interval", str(interval)]
     if session:
         args += ["--session", session]
@@ -57,6 +59,7 @@ def resolve_options(config_path: Path, session_override: str | None, interval: f
         "db": str(db_path),
         "prices": str(prices_path),
         "session_id": session,
+        "sync_session_id": sync_session,
         "interval": interval,
         "config": str(config_path),
     }
@@ -132,8 +135,8 @@ def ensure_database(info: dict[str, object]) -> bool:
             "--db",
             str(db),
         ]
-        if info.get("session_id"):
-            command += ["--session", str(info["session_id"])]
+        if info.get("sync_session_id"):
+            command += ["--session", str(info["sync_session_id"])]
         completed = subprocess.run(
             command,
             cwd=ROOT,
@@ -152,7 +155,8 @@ def ensure_database(info: dict[str, object]) -> bool:
 def ensure_sync(info: dict[str, object]) -> bool:
     """Start a detached usage watcher; a Windows mutex suppresses duplicates."""
 
-    if not info.get("session_id"):
+    sync_session = info.get("sync_session_id") or info.get("session_id")
+    if not sync_session:
         return False
     command = [
         str(_python(False)),
@@ -160,7 +164,7 @@ def ensure_sync(info: dict[str, object]) -> bool:
         "--db",
         str(info["db"]),
         "--session",
-        str(info["session_id"]),
+        str(sync_session),
         "--watch",
         "5",
     ]

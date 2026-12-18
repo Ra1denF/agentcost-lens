@@ -8,6 +8,7 @@ loading runs on a small background thread so a slow disk never freezes the UI.
 
 from __future__ import annotations
 
+import json
 import math
 import queue
 import sys
@@ -299,6 +300,44 @@ class FloatingModel:
 
         Database(self.config.db_path).set_capture_enabled(bool(enabled))
 
+    def session_choices(self) -> list[dict[str, Any]]:
+        """Read-only list of sessions for the HUD conversation picker."""
+
+        db_path = Path(self.config.db_path)
+        if not db_path.exists():
+            return []
+        try:
+            return Database(db_path, initialize=False).get_session_choices()
+        except Exception:
+            return []
+
+    def save_session_selection(self) -> None:
+        """Remember the selected conversation for the desktop shortcut.
+
+        ``session_id`` is the view filter; ``sync_session_id`` (written by the
+        usage watcher) stays the live capture target so viewing history does not
+        redirect ingestion.
+        """
+
+        try:
+            db_path = Path(self.config.db_path).resolve()
+            config_path = db_path.parent / "hud-launch.json"
+            saved: dict[str, Any] = {}
+            if config_path.is_file():
+                try:
+                    loaded = json.loads(config_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        saved = loaded
+                except Exception:
+                    saved = {}
+            saved["db"] = str(db_path)
+            saved["session_id"] = self.session_id or ""
+            if self.config.prices_path:
+                saved["prices"] = str(Path(self.config.prices_path).resolve())
+            config_path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
 
 def _local_time_text(iso_timestamp: str) -> str:
     try:
@@ -494,6 +533,7 @@ class FloatingWindow:
         self._positioned = False
         self._has_snapshot = False
         self._last_snapshot: FloatingSnapshot | None = None
+        self._session_menu: Any | None = None
         self._view = floating_view(FloatingSnapshot(), interval_seconds=self.interval_seconds)
         self._fatal_error: str | None = None
         try:
@@ -635,14 +675,18 @@ class FloatingWindow:
 
         cost_block = tk.Frame(body, bg=self.BG)
         cost_block.pack(fill="x")
+        cost_row = tk.Frame(cost_block, bg=self.BG)
+        cost_row.pack(fill="x")
         tk.Label(
-            cost_block,
+            cost_row,
             textvariable=self.vars["cost_label"],
             bg=self.BG,
             fg=self.MUTED,
             font=self.fonts["label"],
             anchor="w",
-        ).pack(fill="x")
+        ).pack(side="left")
+        self.session_button = self._make_button(cost_row, "切换会话", self._open_session_menu)
+        self.session_button.pack(side="right", padx=(px(6), 0))
         self.cost_label = tk.Label(
             cost_block,
             textvariable=self.vars["cost"],
@@ -931,6 +975,62 @@ class FloatingWindow:
         if not self._refreshing:
             self.request_refresh()
 
+    # -- conversation picker -------------------------------------------------
+    def select_session(self, session_id: str | None) -> None:
+        """Filter the HUD to one workspace conversation (or all) and refresh."""
+
+        if self._closed:
+            return
+        self.model.session_id = session_id or None
+        self.model.save_session_selection()
+        self.request_refresh(force=True)
+
+    def _open_session_menu(self) -> None:
+        tk = self.tk
+        current = self.model.session_id
+        currency = self._last_snapshot.currency if self._last_snapshot is not None else "USD"
+        menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            bg=self.BG,
+            fg=self.INK,
+            activebackground="#1d4332",
+            activeforeground=self.INK,
+            disabledforeground=self.MUTED,
+            font=self.fonts["label"],
+        )
+        menu.add_command(
+            label=("● " if current is None else "　 ") + "全部会话",
+            command=lambda: self.select_session(None),
+        )
+        choices = self.model.session_choices()
+        if choices:
+            menu.add_separator()
+        for item in choices[:40]:
+            sid = str(item.get("session_id") or "")
+            if not sid:
+                continue
+            label = ("● " if sid == current else "　 ") + _shorten(sid, 30)
+            label += f"  ·  {int(item.get('requests') or 0)} 次"
+            cost = item.get("estimated_cost")
+            if cost is not None:
+                label += " · " + format_cost(cost, currency)
+            if int(item.get("unpriced_requests") or 0) > 0:
+                label += " · 部分未定价"
+            menu.add_command(label=label, command=lambda value=sid: self.select_session(value))
+        if not choices:
+            menu.add_command(label="（暂无会话）", state="disabled")
+        elif len(choices) > 40:
+            menu.add_command(label=f"（仅显示最近 40 / 共 {len(choices)} 个会话）", state="disabled")
+        self._session_menu = menu
+        try:
+            menu.tk_popup(
+                self.session_button.winfo_rootx(),
+                self.session_button.winfo_rooty() + self.session_button.winfo_height(),
+            )
+        except Exception:
+            pass
+
     # -- refresh scheduling -----------------------------------------------
     def start(self) -> None:
         if self._closed:
@@ -968,8 +1068,8 @@ class FloatingWindow:
             return
         self.request_refresh()
 
-    def request_refresh(self) -> None:
-        if self._closed or self._refreshing:
+    def request_refresh(self, *, force: bool = False) -> None:
+        if self._closed or (self._refreshing and not force):
             return
         self._cancel_timer()
         self._refreshing = True

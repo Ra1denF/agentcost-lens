@@ -119,17 +119,27 @@ def main(argv: list[str] | None = None) -> int:
         # launcher opens the current session without needing DSH env vars.
         try:
             launch_config = Path(args.db).expanduser().resolve().parent / "hud-launch.json"
+            saved: dict[str, object] = {}
+            if launch_config.is_file():
+                try:
+                    loaded = json.loads(launch_config.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        saved = loaded
+                except Exception:
+                    saved = {}
+            saved.update(
+                {
+                    "db": str(Path(args.db).expanduser().resolve()),
+                    "prices": str((ROOT / "prices" / "deepseek-cn.toml").resolve()),
+                    "sync_session_id": args.session,
+                }
+            )
+            # Keep an explicit HUD view selection (picked from the window) if
+            # present; otherwise default the view to the sync target.
+            if "session_id" not in saved:
+                saved["session_id"] = args.session
             launch_config.write_text(
-                json.dumps(
-                    {
-                        "db": str(Path(args.db).expanduser().resolve()),
-                        "prices": str((ROOT / "prices" / "deepseek-cn.toml").resolve()),
-                        "session_id": args.session,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                + "\n",
+                json.dumps(saved, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
         except OSError:

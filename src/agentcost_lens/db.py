@@ -911,6 +911,19 @@ class Database:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def get_session_choices(self) -> list[dict[str, Any]]:
+        """Read-only session picker data: newest conversation first."""
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT session_id, COUNT(*) AS requests, "
+                "MIN(timestamp) AS first_at, MAX(timestamp) AS last_at, "
+                "COALESCE(SUM(CASE WHEN estimated_cost IS NULL THEN 0 ELSE estimated_cost END), 0) AS estimated_cost, "
+                "SUM(CASE WHEN estimated_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_requests "
+                "FROM requests GROUP BY session_id ORDER BY MAX(timestamp) DESC, session_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def count_requests(self) -> int:
         with self._connection() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM requests").fetchone()

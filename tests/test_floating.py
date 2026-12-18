@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sqlite3
 import tempfile
 import time
@@ -400,6 +401,74 @@ class FloatingModelTests(unittest.TestCase):
             time.sleep(0.1)
         finally:
             window.close()
+
+    def test_conversation_picker_switches_scope_and_persists_selection(self) -> None:
+        model = FloatingModel(self.config)
+        choices = model.session_choices()
+        self.assertEqual(len(choices), 4)
+        by_session = {item["session_id"]: item for item in choices}
+        self.assertEqual(by_session["sess-report-0412"]["requests"], 1)
+        self.assertEqual(by_session["sess-research-0412"]["requests"], 4)
+        self.assertGreater(by_session["sess-refactor-0412"]["requests"], 0)
+        self.assertEqual(choices[0]["last_at"] >= choices[-1]["last_at"], True)
+
+        target = "sess-research-0412"
+        expected = floating_view(load_floating_snapshot(self.config, session_id=target))
+        try:
+            window = FloatingWindow(FloatingModel(self.config), interval_seconds=10.0, auto_start=False)
+        except FloatingWindowUnavailable as exc:
+            self.skipTest(f"desktop Tk unavailable: {exc}")
+        try:
+            window.root.withdraw()
+            window.start()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and window.vars["cost"].get() == "—":
+                window.root.update()
+                time.sleep(0.01)
+            self.assertTrue(window.vars["cost_label"].get().endswith("全部记录"))
+
+            window.select_session(target)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not (
+                window.model.session_id == target
+                and window.vars["cost_label"].get() == expected["cost_label"]
+                and window.vars["cost"].get() == expected["cost"]
+            ):
+                window.root.update()
+                time.sleep(0.01)
+            self.assertEqual(window.model.session_id, target)
+            self.assertEqual(window.vars["cost_label"].get(), expected["cost_label"])
+            self.assertIn("sess-research-0412", window.vars["cost_label"].get())
+            self.assertEqual(window.vars["cost"].get(), expected["cost"])
+            # A direct subprocess-style refresh uses the chosen session filter.
+            self.assertEqual(window.model.refresh().requests, 4)
+            saved = json.loads((self.root / "hud-launch.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["session_id"], target)
+            self.assertEqual(saved["db"], str(self.db_path.resolve()))
+            self.assertEqual(saved["prices"], str(PRICES_PATH.resolve()))
+
+            window.select_session(None)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not (
+                window.model.session_id is None
+                and window.vars["cost_label"].get().endswith("全部记录")
+                and window.vars["cost"].get() == "$0.0267"
+            ):
+                window.root.update()
+                time.sleep(0.01)
+            self.assertIsNone(window.model.session_id)
+            self.assertEqual(window.vars["cost"].get(), "$0.0267")
+            self.assertEqual(
+                json.loads((self.root / "hud-launch.json").read_text(encoding="utf-8"))["session_id"], ""
+            )
+            # Let forced refreshes finish before temp-dir cleanup on Windows.
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and window._refreshing:
+                window.root.update()
+                time.sleep(0.01)
+        finally:
+            window.close()
+            time.sleep(0.1)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,8 @@ py -3.11 -m agentcost_lens floating --db .agentcost-out\real\dsh.sqlite3 --price
 
 **重启电脑 / DSH 后**：后台进程不会自动恢复。双击桌面“打开 AgentCost Lens 窗口”快捷方式即可——它会通过 [scripts/open_hud.pyw](../scripts/open_hud.pyw) 重新启动 HUD，并自动在后台启动当前会话的 5 秒同步 watcher（Windows 命名互斥量防止重复启动）。如果 `.agentcost-out/real/dsh.sqlite3` 丢失，快捷方式会先从本地 DSH 会话日志恢复导入再打开；旧账本不会因重启丢失。同步日志在 `.agentcost-out/real/sync.log`。
 
+**选择工作区对话窗口**：悬浮窗费用行右侧有“切换会话”按钮，弹出当前数据库的 DSH 会话列表（按最近活动倒序，显示请求数与该会话累计费用，当前项带 ●），另有“全部会话”。选中后立即切换统计范围并刷新；选择写入 `.agentcost-out/real/hud-launch.json` 的 `session_id`，下次从快捷方式打开仍保持。`sync_session_id` 独立记录实时同步目标，因此查看历史会话不会停止当前会话的 usage 同步（两者分开持久化；由 watcher 自动写入/保留）。
+
 ## 边界与注意事项
 
 - **真实 usage + 本地估算 Schema 的混合模式**：费用、Token、缓存来自真实 usage；工具 Schema 归属来自 DSH 日志，其 token 数是 heuristic-v2 估算（88 工具对照误差 +0.84%）。未采集系统提示、历史消息等上下文构成；`context_coverage` 仅约 5%，其余不要当作已测量内容。
