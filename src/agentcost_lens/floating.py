@@ -331,6 +331,24 @@ class FloatingModel:
         self.last_error = None
         return snapshot
 
+    def overview_report(self) -> dict[str, Any] | None:
+        """Read an unfiltered report for the HUD's all-sessions overview window."""
+
+        prices = (
+            PriceTable.from_toml(self.config.prices_path)
+            if self.config.prices_path is not None
+            else PriceTable(source="no-prices")
+        )
+        db_path = Path(self.config.db_path)
+        if not db_path.exists():
+            return None
+        db = Database(db_path, initialize=False)
+        return build_report(
+            db,
+            price_table=prices,
+            tokenizer_name=get_tokenizer().name,
+        )
+
     def set_capture_enabled(self, enabled: bool) -> None:
         """Persist the live-capture master switch (runs on a UI worker thread)."""
 
@@ -607,6 +625,11 @@ class FloatingWindow:
         self._dashboard_on = False
         self._dashboard_server: Any | None = None
         self._dashboard_url: str | None = None
+        self._overview_window: Any | None = None
+        self._overview_tree: Any | None = None
+        self._overview_kpi_vars: dict[str, Any] = {}
+        self._overview_updated_var: Any | None = None
+        self._overview_browser_var: Any | None = None
         self._timer_id: str | None = None
         self._poll_id: str | None = None
         self._drag_offset: tuple[int, int] | None = None
@@ -1420,74 +1443,391 @@ class FloatingWindow:
         self.toggle_dashboard()
 
     def toggle_dashboard(self) -> None:
-        """Start/stop the local all-sessions Dashboard and show it in a browser."""
+        """Show/hide the built-in all-sessions overview window."""
 
         if self._closed:
             return
         if self._dashboard_on:
-            self._stop_dashboard()
-        else:
-            self._start_dashboard()
-
-    def _start_dashboard(self) -> None:
-        if self._closed or self._dashboard_on:
-            return
-        config = self.model.config
-        try:
-            from .dashboard import DashboardServer
-
-            prices = (
-                PriceTable.from_toml(config.prices_path)
-                if config.prices_path is not None
-                else PriceTable(source="no-prices")
-            )
-            server = DashboardServer(config, prices, host="127.0.0.1", port=0).start_background()
-            self._dashboard_server = server
-            self._dashboard_url = f"http://127.0.0.1:{server.port}/"
-            self._dashboard_on = True
-            self._draw_dashboard_toggle()
-        except Exception as exc:
-            self._dashboard_server = None
-            self._dashboard_url = None
-            self._dashboard_on = False
-            self._draw_dashboard_toggle()
-            self.vars["footer_ok"].set("总览启动失败：" + _shorten(str(exc).strip() or "未知错误", 28))
+            self._close_overview_window()
+            self.vars["footer_ok"].set("总览已关闭")
             self._fit_height()
-            return
-        if not self._open_dashboard_url(self._dashboard_url):
+        else:
+            self._open_overview_window()
+
+    def _open_overview_window(self) -> None:
+        existing = self._overview_window
+        if existing is not None:
             try:
-                self.root.clipboard_clear()
-                self.root.clipboard_append(self._dashboard_url)
+                existing.deiconify()
+                existing.lift()
+                existing.focus_force()
+                return
+            except Exception:
+                self._overview_window = None
+        if self._closed:
+            return
+        tk = self.tk
+        px = self._px
+        top = tk.Toplevel(self.root)
+        self._overview_window = top
+        top.title("AgentCost Lens · 总数据总览")
+        top.configure(bg=self.BG)
+        try:
+            top.attributes("-topmost", True)
+        except Exception:
+            pass
+        top.protocol("WM_DELETE_WINDOW", self._close_overview_window)
+        top.bind("<Escape>", lambda _event: self._close_overview_window())
+        frame = tk.Frame(top, bg=self.BG, padx=px(14), pady=px(12))
+        frame.pack(fill="both", expand=True)
+        tk.Label(
+            frame,
+            text="总数据总览 · 所有会话",
+            bg=self.BG,
+            fg=self.INK,
+            font=self.fonts["title"],
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            frame,
+            text="汇总该数据库全部记录，不受 HUD 当前会话 / 任务 / 模型筛选影响 · 本地估算，不是账单。",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(850),
+        ).pack(fill="x", pady=(px(3), px(8)))
+        kpi_row = tk.Frame(frame, bg=self.BG)
+        kpi_row.pack(fill="x", pady=(0, px(8)))
+        self._overview_kpi_vars = {}
+        for index, (key, title) in enumerate(
+            (("cost", "估算费用"), ("cache", "缓存命中率"), ("schema", "工具 Schema 占比"), ("waste", "上下文浪费率"))
+        ):
+            card = tk.Frame(
+                kpi_row,
+                bg=self.CELL_BG,
+                highlightbackground=self.CELL_BORDER,
+                highlightthickness=px(1),
+                bd=0,
+            )
+            card.pack(side="left", fill="both", expand=True, padx=(0 if index == 0 else px(8), 0))
+            tk.Label(
+                card,
+                text=title,
+                bg=self.CELL_BG,
+                fg=self.MUTED,
+                font=self.fonts["small"],
+                anchor="w",
+            ).pack(fill="x", padx=px(10), pady=(px(7), 0))
+            value_var = tk.StringVar(master=top, value="—")
+            sub_var = tk.StringVar(master=top, value="")
+            self._overview_kpi_vars[f"{key}_value"] = value_var
+            self._overview_kpi_vars[f"{key}_sub"] = sub_var
+            tk.Label(
+                card,
+                textvariable=value_var,
+                bg=self.CELL_BG,
+                fg=self.LIME if key == "cost" else self.INK,
+                font=self.fonts["value"],
+                anchor="w",
+            ).pack(fill="x", padx=px(10))
+            tk.Label(
+                card,
+                textvariable=sub_var,
+                bg=self.CELL_BG,
+                fg=self.MUTED,
+                font=self.fonts["small"],
+                anchor="w",
+                justify="left",
+                wraplength=px(170),
+            ).pack(fill="x", padx=px(10), pady=(0, px(7)))
+        table_frame = tk.Frame(frame, bg=self.BG)
+        table_frame.pack(fill="both", expand=True)
+        from tkinter import ttk
+
+        style = ttk.Style(top)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Overview.Treeview",
+            background=self.BG,
+            fieldbackground=self.BG,
+            foreground=self.INK,
+            borderwidth=0,
+            rowheight=px(24),
+            font=self.fonts["label"],
+        )
+        style.configure(
+            "Overview.Treeview.Heading",
+            background="#0b1e17",
+            foreground=self.MUTED,
+            borderwidth=0,
+            relief="flat",
+            font=self.fonts["badge"],
+        )
+        style.map("Overview.Treeview", background=[("selected", "#1d4534")], foreground=[("selected", self.INK)])
+        style.map("Overview.Treeview.Heading", background=[("active", "#17382b")])
+        columns = (
+            ("rank", "排名", 42, "center"),
+            ("session", "会话", 185, "w"),
+            ("requests", "请求数", 58, "e"),
+            ("input", "总输入 Token", 96, "e"),
+            ("output", "输出 Token", 84, "e"),
+            ("cost", "估算费用", 82, "e"),
+            ("cache", "缓存命中率", 80, "e"),
+            ("schema", "Schema 占比", 82, "e"),
+            ("unused", "未用 / 注入", 78, "e"),
+            ("unused_tokens", "未用 Token", 86, "e"),
+        )
+        tree = ttk.Treeview(
+            table_frame,
+            columns=[column[0] for column in columns],
+            show="headings",
+            style="Overview.Treeview",
+            selectmode="browse",
+        )
+        for key, title, width, anchor in columns:
+            tree.heading(key, text=title, anchor=anchor)
+            tree.column(key, width=px(width), minwidth=px(width), anchor=anchor, stretch=False)
+        tree.tag_configure("odd", background="#132e24")
+        tree.tag_configure("even", background="#10271e")
+        yscroll = tk.Scrollbar(
+            table_frame,
+            orient="vertical",
+            command=tree.yview,
+            bg=self.CELL_BG,
+            troughcolor=self.BG,
+            activebackground=self.BORDER,
+            highlightthickness=0,
+            bd=0,
+            width=px(10),
+        )
+        tree.configure(yscrollcommand=yscroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
+        self._overview_tree = tree
+        bottom = tk.Frame(frame, bg=self.BG)
+        bottom.pack(fill="x", pady=(px(8), 0))
+        updated = tk.StringVar(master=top, value="正在读取…")
+        self._overview_updated_var = updated
+        tk.Label(
+            bottom,
+            textvariable=updated,
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(520),
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            bottom,
+            text="关闭",
+            command=self._close_overview_window,
+            bg=self.BG,
+            fg=self.MUTED,
+            relief="flat",
+            bd=0,
+            activebackground="#1d4332",
+            activeforeground=self.INK,
+            font=self.fonts["button"],
+            padx=px(8),
+            pady=px(3),
+            cursor="hand2",
+        ).pack(side="right", padx=(px(4), 0))
+        tk.Button(
+            bottom,
+            text="刷新",
+            command=self._refresh_overview_window,
+            bg=self.BG,
+            fg=self.MUTED,
+            relief="flat",
+            bd=0,
+            activebackground="#1d4332",
+            activeforeground=self.INK,
+            font=self.fonts["button"],
+            padx=px(8),
+            pady=px(3),
+            cursor="hand2",
+        ).pack(side="right", padx=(px(4), 0))
+        tk.Button(
+            bottom,
+            text="浏览器打开完整 Dashboard",
+            command=self._open_browser_dashboard,
+            bg=self.BG,
+            fg=self.MUTED,
+            relief="flat",
+            bd=0,
+            activebackground="#1d4332",
+            activeforeground=self.INK,
+            font=self.fonts["button"],
+            padx=px(8),
+            pady=px(3),
+            cursor="hand2",
+        ).pack(side="right")
+        tk.Label(
+            frame,
+            text="按原始 session 分列；子代理会话单独成行。未定价请求计入请求数但不计入费用合计；点“刷新”更新数据。",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=self.fonts["small"],
+            anchor="w",
+            justify="left",
+            wraplength=px(850),
+        ).pack(fill="x", pady=(px(6), 0))
+        self._dashboard_on = True
+        self._draw_dashboard_toggle()
+        top.update_idletasks()
+        left, top_edge, right, bottom_edge = self._work_area()
+        width = min(px(900), max(px(660), right - left - px(20)))
+        height = min(px(640), max(px(420), bottom_edge - top_edge - px(20)))
+        x = min(max(self.root.winfo_rootx() - px(24), left), max(left, right - width))
+        y = min(max(self.root.winfo_rooty() + px(30), top_edge), max(top_edge, bottom_edge - height))
+        top.geometry(f"{width}x{height}+{int(x)}+{int(y)}")
+        self._refresh_overview_window()
+        top.focus_force()
+
+    def _refresh_overview_window(self) -> None:
+        if self._overview_window is None or self._overview_tree is None:
+            return
+        tree = self._overview_tree
+        try:
+            report = self.model.overview_report()
+        except Exception as exc:
+            self._set_overview_status("刷新失败：" + _shorten(str(exc).strip() or "未知错误", 70))
+            return
+        if report is None:
+            self._set_overview_status("数据库尚未创建 · 暂无数据")
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
+            return
+        totals = report.get("totals") or {}
+        sessions = report.get("sessions") or []
+        currency = str(report.get("currency") or "USD")
+        cost_text = format_cost(totals.get("estimated_cost"), currency) if totals.get("priced_requests") else "—"
+        cache_text = _format_pct(totals.get("cache_hit_rate"))
+        schema_text = _format_pct(totals.get("tool_schema_token_share"))
+        waste_text = _format_pct(totals.get("context_waste_rate"))
+        reference = totals.get("unused_schema_cost_cache_adjusted")
+        self._overview_kpi_vars["cost_value"].set(cost_text)
+        self._overview_kpi_vars["cost_sub"].set(
+            f"已定价 {int(totals.get('priced_requests', 0))}/{int(totals.get('requests', 0))} 个请求 · 不是账单"
+        )
+        self._overview_kpi_vars["cache_value"].set(cache_text)
+        self._overview_kpi_vars["cache_sub"].set(
+            f"缓存读取 {int(totals.get('cache_read_tokens', 0)):,} Token"
+        )
+        self._overview_kpi_vars["schema_value"].set(schema_text)
+        self._overview_kpi_vars["schema_sub"].set(
+            f"未用 / 注入 {_format_pct(totals.get('unused_schema_token_share'))}"
+        )
+        self._overview_kpi_vars["waste_value"].set(waste_text)
+        self._overview_kpi_vars["waste_sub"].set(
+            "未用 Schema / 总输入 · 参考可省 "
+            + (format_cost(reference, currency) if reference is not None else "—")
+        )
+        children = tree.get_children()
+        if children:
+            tree.delete(*children)
+        for index, row in enumerate(sessions, start=1):
+            tree.insert(
+                "",
+                "end",
+                values=(
+                    index,
+                    _shorten(str(row.get("session_id") or "—"), 28),
+                    f"{int(row.get('requests', 0)):,}",
+                    f"{int(row.get('total_input_tokens', 0)):,}",
+                    f"{int(row.get('output_tokens', 0)):,}",
+                    format_cost(row.get("estimated_cost"), currency) if row.get("priced_requests") else "—",
+                    _format_pct(row.get("cache_hit_rate")),
+                    _format_pct(row.get("tool_schema_token_share")),
+                    _format_pct(row.get("unused_schema_token_share")),
+                    f"{int(row.get('unused_tool_schema_tokens', 0)):,}",
+                ),
+                tags=("odd" if index % 2 else "even",),
+            )
+        self._set_overview_status(
+            f"已更新 {_local_time_text(report.get('generated_at'))} · "
+            f"全部会话 {len(sessions)} 个 · {int(totals.get('requests', 0)):,} 个请求"
+        )
+
+    def _set_overview_status(self, text: str) -> None:
+        if self._overview_updated_var is not None:
+            try:
+                self._overview_updated_var.set(text)
             except Exception:
                 pass
-            self.vars["footer_ok"].set("总览已启动 · 链接已复制到剪贴板")
-            self._fit_height()
 
-    def _stop_dashboard(self) -> None:
+    def _close_overview_window(self) -> None:
+        self._dashboard_on = False
+        self._stop_dashboard_server()
+        window = self._overview_window
+        self._overview_window = None
+        self._overview_tree = None
+        self._overview_updated_var = None
+        self._overview_kpi_vars = {}
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        try:
+            self._draw_dashboard_toggle()
+        except Exception:
+            pass
+
+    def _open_browser_dashboard(self) -> None:
+        try:
+            if self._dashboard_server is None or self._dashboard_url is None:
+                from .dashboard import DashboardServer
+
+                config = self.model.config
+                prices = (
+                    PriceTable.from_toml(config.prices_path)
+                    if config.prices_path is not None
+                    else PriceTable(source="no-prices")
+                )
+                server = DashboardServer(config, prices, host="127.0.0.1", port=0).start_background()
+                self._dashboard_server = server
+                self._dashboard_url = f"http://127.0.0.1:{server.port}/"
+        except Exception as exc:
+            self._set_overview_status("浏览器 Dashboard 启动失败：" + _shorten(str(exc).strip() or "未知错误", 60))
+            return
+        url = self._dashboard_url or ""
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+        except Exception:
+            pass
+        if self._open_dashboard_url(url):
+            self._set_overview_status("已请求浏览器打开；若未出现，地址已复制：" + url)
+        else:
+            self._set_overview_status("未找到可用浏览器；Dashboard 地址已复制：" + url)
+
+    def _stop_dashboard_server(self) -> None:
         server = self._dashboard_server
         self._dashboard_server = None
         self._dashboard_url = None
-        self._dashboard_on = False
         if server is not None:
             try:
                 server.stop()
             except Exception:
                 pass
-        try:
-            self._draw_dashboard_toggle()
-        except Exception:
-            pass
 
     def _open_dashboard_url(self, url: str) -> bool:
-        """Open the local Dashboard URL in a browser, with a Windows fallback."""
+        """Open the local Dashboard URL in a browser.
 
-        try:
-            import webbrowser
+        On Windows, prefer an explicit Chrome/Edge executable. Python's
+        ``webbrowser.open`` can report success even when the shell handler
+        fails to show a browser tab (observed with a non-default/background
+        browser installation), so it is only a fallback here.
+        """
 
-            if webbrowser.open(url, new=2):
-                return True
-        except Exception:
-            pass
         if sys.platform == "win32":
             program_files = os.environ.get("PROGRAMFILES", "")
             program_files_x86 = os.environ.get("PROGRAMFILES(X86)", "")
@@ -1501,7 +1841,7 @@ class FloatingWindow:
                 if Path(candidate).is_file():
                     try:
                         subprocess.Popen(
-                            [candidate, url],
+                            [candidate, "--new-tab", url],
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -1509,6 +1849,13 @@ class FloatingWindow:
                         return True
                     except Exception:
                         continue
+        try:
+            import webbrowser
+
+            if webbrowser.open(url, new=2):
+                return True
+        except Exception:
+            pass
         return False
 
     # -- conversation picker -------------------------------------------------
@@ -2064,7 +2411,7 @@ class FloatingWindow:
         self._cancel_timer()
         self._cancel_mini_poll()
         try:
-            self._stop_dashboard()
+            self._close_overview_window()
         except Exception:
             pass
         if self._poll_id is not None:

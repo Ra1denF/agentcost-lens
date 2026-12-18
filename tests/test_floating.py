@@ -534,7 +534,7 @@ class FloatingModelTests(unittest.TestCase):
             window.close()
             time.sleep(0.1)
 
-    def test_dashboard_toggle_opens_all_sessions_view_and_stops_server(self) -> None:
+    def test_dashboard_toggle_opens_overview_window_and_browser_dashboard(self) -> None:
         import urllib.error
         import urllib.request
 
@@ -548,9 +548,25 @@ class FloatingModelTests(unittest.TestCase):
             self.skipTest(f"desktop Tk unavailable: {exc}")
         try:
             window.root.withdraw()
+            window.toggle_dashboard()
+            window.root.update()
+            self.assertTrue(window._dashboard_on)
+            self.assertIsNotNone(window._overview_window)
+            self.assertIsNotNone(window._overview_tree)
+            tree = window._overview_tree
+            rows = tree.get_children()
+            report = window.model.overview_report()
+            self.assertIsNotNone(report)
+            self.assertEqual(len(rows), len(report["sessions"]))
+            self.assertGreater(len(rows), 1)
+            self.assertEqual(report["totals"]["requests"], 11)
+            self.assertIsNone(report["filters"]["session_id"])
+            self.assertEqual(
+                sum(int(str(tree.item(row, "values")[2]).replace(",", "")) for row in rows),
+                11,
+            )
             with mock.patch.object(window, "_open_dashboard_url", return_value=True) as open_url:
-                window.toggle_dashboard()
-                self.assertTrue(window._dashboard_on)
+                window._open_browser_dashboard()
                 self.assertIsNotNone(window._dashboard_server)
                 url = window._dashboard_url
                 self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/$")
@@ -559,13 +575,13 @@ class FloatingModelTests(unittest.TestCase):
                     report = json.load(response)
                 self.assertEqual(report["totals"]["requests"], 11)
                 self.assertIsNone(report["filters"]["session_id"])
-                window.root.update()
-                window.toggle_dashboard()
-                self.assertFalse(window._dashboard_on)
-                self.assertIsNone(window._dashboard_server)
-                window.root.update()
-                with self.assertRaises((urllib.error.URLError, OSError)):
-                    urllib.request.urlopen(url + "api/health", timeout=3)
+            window.toggle_dashboard()
+            window.root.update()
+            self.assertFalse(window._dashboard_on)
+            self.assertIsNone(window._overview_window)
+            self.assertIsNone(window._dashboard_server)
+            with self.assertRaises((urllib.error.URLError, OSError)):
+                urllib.request.urlopen(url + "api/health", timeout=3)
         finally:
             window.close()
             time.sleep(0.1)

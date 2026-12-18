@@ -2,7 +2,7 @@
 
 **本地优先的 Agent Token 成本与上下文浪费观察工具（早期原型）**
 
-> v0.12.0 · Python 3.11+ · MIT
+> v0.12.1 · Python 3.11+ · MIT
 >
 > 主要在当前 Windows 11 + DeepSeek Harness（DSH）环境自用验证。其他 Agent 框架、操作系统、供应商计费口径和真实账单尚未充分验证。这里的金额与归因是本地观测/估算，不是供应商官方结论。
 
@@ -18,7 +18,7 @@ AgentCost Lens 通过旁路采集或导入，将请求用量、模型、会话�
 - **报告与 Dashboard**：CLI、Markdown、JSON、CSV，以及只读的本地 Web Dashboard；按会话、任务、模型、工具和请求明细汇总。
 - **DSH usage 模式**：从本机 DSH 会话日志读取 usage、按 DeepSeek CNY 峰谷规则估算费用，并分析工具 Schema 注入与未用情况。曾与本机 `usage-ledger` 做有限时点对照，但这不等于官方账单验证。
 - **桌面 HUD**：置顶、默认每 10 秒刷新，可切换会话、查看工具榜、设置日/月预算提醒和查看成本对比。支持最小化后在鼠标悬停时展开小条。
-- **Dashboard 总览开关**：在 HUD 费用行点击“总览”，会启动本地只读 Dashboard 服务并在浏览器中打开**全部数据**的 Dashboard（不跟随 HUD 的当前会话筛选）；关闭开关或 HUD 会停止该服务。浏览器无法自动打开时会把地址复制到剪贴板。
+- **总览窗口开关**：在 HUD 费用行点击“总览”，会直接打开 HUD 内的“总数据总览”窗口，显示全部会话的汇总卡片与按会话明细大表（不跟随 HUD 的当前会话筛选）。窗口内另有“浏览器打开完整 Dashboard”按钮：启动本地只读 Dashboard 服务并尝试在浏览器打开；无论是否成功，地址都会复制到剪贴板。关闭总览窗口或 HUD 会停止该服务。
 - **费用与预算**：人类可读金额保留两位小数；数据库、JSON、CSV 保存完整精度。预算和提醒仅基于本地估算，不会限制或中断供应商调用。
 
 ## 快速开始
@@ -52,7 +52,7 @@ Bash / macOS / Linux 下可把环境变量写为一行：`PYTHONPATH=src python3
 - [完整使用与口径说明](docs/guide.md)（原首页详细内容，含历史验收记录和大量细节）
 - [DSH 真实 usage 模式](docs/dsh-real-mode.md)
 - [估算准确率核验报告](docs/accuracy-report.md)
-- 截图：[Dashboard](docs/dashboard.png)、[真实 DSH HUD](docs/dsh-real-hud.png)、[工具优化排行榜](docs/hud-tool-leaderboard.png)、[最小化胶囊](docs/hud-minimized-pill.png)
+- 截图：[Dashboard](docs/dashboard.png)、[真实 DSH HUD](docs/dsh-real-hud.png)、[总数据总览窗口](docs/hud-overview-window.png)、[工具优化排行榜](docs/hud-tool-leaderboard.png)、[最小化胶囊](docs/hud-minimized-pill.png)
 
 ## 仓库结构
 
